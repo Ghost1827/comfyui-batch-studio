@@ -1,5 +1,9 @@
 # ComfyUI Batch Studio
 
+<p align="center">
+  <b>English</b> | <a href="./README_zh-CN.md">简体中文</a>
+</p>
+
 A lightweight, modular **local + Google Colab hybrid batch image-generation toolkit** for ComfyUI (SDXL / Illustrious), designed for Windows PowerShell + Python workflows.
 
 > 一套轻量级、模块化的 **本地 + Google Colab 云端混合 ComfyUI 批量出图工具集**（面向 SDXL / Illustrious），包含多 LoRA 工作流模板、Colab SSH 稳定跑图与切片脚本、Colab CLI 多账号切换器、**零依赖 Web 出图控制台与远程图库（`ui/`）**，以及轻量本机图库服务。
