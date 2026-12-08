@@ -23,9 +23,9 @@
     favThemes: [],
     favViewOpen: false,
 
-    themeMode: 'pick', // 'pick' | 'roulette'
+    themeMode: 'pick', // 'pick' | 'roulette' | 'blocks'
     selectedThemes: ['portrait'],
-    themeCatFilter: 'formal',
+    themeCatFilter: 'all',
     themeSearch: '',
 
     sceneMode: 'default', // 'default' | 'pick' | 'roulette'
@@ -266,12 +266,14 @@
   /* ---------- Command Preview & Payload ---------- */
   function buildPayload(dryRun = false) {
     const isTime = state.stopMode === 'time';
+    const isBlocks = state.themeMode === 'blocks';
     return {
       chars: [...state.selectedChars],
       theme_mode: state.themeMode,
-      themes: state.themeMode === 'roulette' ? ['roulette'] : [...state.selectedThemes],
-      scene_mode: state.sceneMode,
-      scenes: state.sceneMode === 'roulette' ? ['roulette'] : (state.sceneMode === 'pick' ? [...state.selectedScenes] : []),
+      themes: isBlocks ? ['blocks'] : (state.themeMode === 'roulette' ? ['roulette'] : [...state.selectedThemes]),
+      blocks_config: isBlocks ? (window.StudioBlocks?.getRunPayload?.() || null) : null,
+      scene_mode: isBlocks ? 'default' : state.sceneMode,
+      scenes: isBlocks ? [] : (state.sceneMode === 'roulette' ? ['roulette'] : (state.sceneMode === 'pick' ? [...state.selectedScenes] : [])),
       stop_mode: state.stopMode,
       stop_kind: state.timeKind,
       duration_min: Math.max(1, Math.min(1439, Number(state.durationMin) || 30)),
@@ -295,28 +297,30 @@
 
   function buildCommandPreview() {
     const p = buildPayload(false);
-    const parts = ['.\\gen.ps1'];
-    parts.push('-Char', p.chars.length ? p.chars.join(',') : '<请选择角色>');
-    const themes = p.theme_mode === 'roulette' ? ['roulette'] : (p.themes.length ? p.themes : ['mixed']);
-    parts.push('-Theme', themes.join(','));
-    if (p.scenes.length) parts.push('-Scene', p.scenes.join(','));
+    const parts = ['studio-engine'];
+    parts.push('--chars', p.chars.length ? p.chars.join(',') : '<请选择角色>');
+    if (p.theme_mode === 'blocks') {
+      const bc = p.blocks_config || { selected: [], random_slots: [] };
+      parts.push('--mode', 'blocks', '--blocks', `${(bc.selected || []).length}sel/${(bc.random_slots || []).length}rand`);
+    } else {
+      const themes = p.theme_mode === 'roulette' ? ['roulette'] : (p.themes.length ? p.themes : ['portrait']);
+      parts.push('--themes', themes.join(','));
+      if (p.scenes.length) parts.push('--scenes', p.scenes.join(','));
+    }
     if (p.stop_mode === 'time') {
       const plan = computeTimePlan();
-      parts.push('-Count', String(plan.autoCount), '-StopTime', plan.stopTime);
+      parts.push('--count', String(plan.autoCount), '--stop-time', plan.stopTime);
     } else {
-      parts.push('-Count', String(p.count));
+      parts.push('--count', String(p.count));
     }
-    if (p.skip_hires) parts.push('-SkipHires');
-    if (p.sfw) parts.push('-Sfw');
-    if (p.body) parts.push('-Body', p.body);
-    if (p.drop) parts.push('-Drop', `"${p.drop}"`);
-    if (p.seed >= 0) parts.push('-Seed', String(p.seed));
-    if (p.cfg > 0) parts.push('-Cfg', String(p.cfg));
-    if (p.hires_denoise > 0) parts.push('-HiresDenoise', String(p.hires_denoise));
-    if (p.lora_str >= 0) parts.push('-LoraStr', String(p.lora_str));
-    if (p.ref) {
-      parts.push('-Ref', `"${p.ref.name}"`, '-CnType', `"${p.cn_type}"`, '-CnStrength', String(p.cn_strength), '-CnEnd', String(p.cn_end));
-    }
+    if (p.skip_hires) parts.push('--skip-hires');
+    if (p.sfw) parts.push('--sfw');
+    if (p.body) parts.push('--body', p.body);
+    if (p.drop) parts.push('--drop', `"${p.drop}"`);
+    if (p.seed >= 0) parts.push('--seed', String(p.seed));
+    if (p.cfg > 0) parts.push('--cfg', String(p.cfg));
+    if (p.hires_denoise > 0) parts.push('--hires-denoise', String(p.hires_denoise));
+    if (p.lora_str >= 0) parts.push('--lora-str', String(p.lora_str));
     return parts.join(' ');
   }
 
@@ -324,7 +328,9 @@
     $('cmdPreview').textContent = buildCommandPreview();
     const qualityLabel = state.skipHires ? '打样快速' : '精修定稿';
     const cCount = state.selectedChars.length;
-    const tLabel = state.themeMode === 'roulette' ? '轮盘' : (state.selectedThemes.join(',') || 'mixed');
+    const tLabel = state.themeMode === 'blocks'
+      ? '积木拼装'
+      : (state.themeMode === 'roulette' ? '轮盘' : (state.selectedThemes.join(',') || 'portrait'));
 
     if (state.stopMode === 'time') {
       const plan = computeTimePlan();
@@ -414,6 +420,7 @@
     $('favViewSection').hidden = !state.favViewOpen;
     $('secChars').hidden = state.favViewOpen;
     $('secThemes').hidden = state.favViewOpen;
+    if ($('secScenes')) $('secScenes').hidden = state.favViewOpen || state.themeMode === 'blocks';
     const btn = $('btnToggleFavView');
     btn.classList.toggle('active', state.favViewOpen);
     btn.setAttribute('aria-pressed', String(state.favViewOpen));
@@ -433,7 +440,11 @@
     const isFav = state.favChars.includes(c.key);
     const banTxt = c.ban_action && c.ban_action.length ? ` · 禁${c.ban_action.join('/')}` : '';
     const metaCls = c.ban_action && c.ban_action.length ? 'pick-meta meta-warn' : 'pick-meta';
-    const tip = [c.trig ? `触发词: ${c.trig}` : '无触发词', c.look ? `外观: ${c.look}` : ''].filter(Boolean).join('\n');
+    const tip = [
+      c.trig ? `触发词: ${c.trig}` : '无触发词',
+      c.look ? `外貌: ${c.look}` : '',
+      c.outfit ? `默认服装: ${c.outfit}` : '',
+    ].filter(Boolean).join('\n');
     return `<div role="option" tabindex="0" aria-selected="${sel}" class="pick-item ${sel ? 'selected' : ''} ${isFav ? 'is-fav' : ''}" data-char="${escHtml(c.key)}" title="${escHtml(tip)}">
       <div class="pick-top">
         <span class="pick-name">${escHtml(c.cn || c.key)}</span>
@@ -451,7 +462,10 @@
     const isFav = state.favThemes.includes(t.key);
     let hint = '';
     let hintCls = 'pick-meta';
-    if (t.sfw) {
+    if (t.custom) {
+      hint = '自定义';
+      hintCls = 'pick-meta meta-warn';
+    } else if (t.sfw) {
       hint = 'SFW';
       hintCls = 'pick-meta meta-sfw';
     } else if (t.force_body) {
@@ -587,7 +601,7 @@
     if (!list.length) {
       grid.innerHTML = favOnly
         ? '<div class="log-empty">还没有收藏角色，点任意角色卡右上角的 ☆ 即可收藏置顶。</div>'
-        : '<div class="log-empty">没有匹配的角色，试试切换筛选条件或勾选「含 hf_*」。</div>';
+        : '<div class="log-empty">没有匹配的角色，试试切换筛选条件或点右上角「+ 添加角色」。</div>';
       return;
     }
 
@@ -597,12 +611,20 @@
   /* ---------- Render Themes ---------- */
   function renderThemes() {
     const isRoulette = state.themeMode === 'roulette';
+    const isBlocks = state.themeMode === 'blocks';
     $('themeRouletteNote').hidden = !isRoulette;
-    $('themePickerBody').hidden = isRoulette;
+    $('themePickerBody').hidden = isRoulette || isBlocks;
+    if ($('blockBuilderBody')) $('blockBuilderBody').hidden = !isBlocks;
+    if ($('secScenes')) $('secScenes').hidden = isBlocks || state.favViewOpen;
+
+    if (isBlocks) {
+      $('themeSelectedSummary').textContent = window.StudioBlocks?.getSummaryText?.() || '积木拼装模式';
+      return;
+    }
 
     if (isRoulette) {
-      const formalCount = state.meta.themes.filter((t) => !t.sfw && !t.no_roulette).length;
-      $('themeSelectedSummary').textContent = `轮盘模式 · 候选 ${formalCount} 个正式主题`;
+      const poolCount = state.meta.themes.filter((t) => (!state.sfw || t.sfw) && !t.no_roulette).length;
+      $('themeSelectedSummary').textContent = `轮盘模式 · 候选 ${poolCount} 个主题`;
       return;
     }
 
@@ -618,7 +640,7 @@
     });
 
     const n = state.selectedThemes.length;
-    $('themeSelectedSummary').textContent = n === 0 ? '默认 mixed' : (n === 1 ? `单主题：${state.selectedThemes[0]}` : `多选轮抽：${n} 个主题`);
+    $('themeSelectedSummary').textContent = n === 0 ? '默认首项主题' : (n === 1 ? `单主题：${state.selectedThemes[0]}` : `多选轮抽：${n} 个主题`);
 
     const q = state.themeSearch.trim().toLowerCase();
     const favOnly = state.themeCatFilter === 'fav';
@@ -626,10 +648,9 @@
       if (state.sfw && !t.sfw) return false;
       if (favOnly) {
         if (!state.favThemes.includes(t.key)) return false;
-      } else if (!state.sfw) {
-        if (state.themeCatFilter === 'formal' && (t.sfw || t.no_roulette)) return false;
+      } else {
         if (state.themeCatFilter === 'sfw' && !t.sfw) return false;
-        if (state.themeCatFilter === 'tent' && !t.key.startsWith('tent')) return false;
+        if (state.themeCatFilter === 'custom' && !t.custom) return false;
       }
       if (!q) return true;
       return (
@@ -673,7 +694,7 @@
       return;
     }
     if (state.sceneMode === 'roulette') {
-      $('sceneSelectedSummary').textContent = '全表随机（排除 concre）';
+      $('sceneSelectedSummary').textContent = '全表随机场景';
       return;
     }
     $('sceneSelectedSummary').textContent = state.selectedScenes.length
@@ -729,12 +750,10 @@
     if (state.sfw) {
       hint.textContent = 'SFW 模式已自动锁定中性体态档 sfw';
     } else if (state.body === 'sfw') {
-      hint.textContent = '注意：仅切 -Body sfw 只改体型词，不会去掉性内容，去性化请开右侧 SFW 开关';
-      hint.classList.add('warn');
-
+      hint.textContent = '提示：已指定中性体态档 sfw';
       hint.classList.add('warn');
     } else {
-      hint.textContent = '留空时自动沿用 chars.ps1 中角色自带档位';
+      hint.textContent = '留空时自动沿用角色预设中自带的体态档位';
     }
   }
 
@@ -1237,7 +1256,13 @@
       toast('请先至少选择 1 个角色', 'error');
       return;
     }
-    if (state.sceneMode === 'pick' && !state.selectedScenes.length) {
+    if (state.themeMode === 'blocks') {
+      const errMsg = window.StudioBlocks?.validateBeforeRun?.();
+      if (errMsg) {
+        toast(errMsg, 'error');
+        return;
+      }
+    } else if (state.sceneMode === 'pick' && !state.selectedScenes.length) {
       toast('你切到了「指定场景」但还没点选场景哦', 'error');
       return;
     }
@@ -1342,6 +1367,7 @@
     renderChars();
     renderFavView();
     updateCommandAndEta();
+    window.StudioBlocks?.refreshPreview?.();
   }
 
   function handleThemeGridClick(e) {
@@ -1491,7 +1517,7 @@
       renderChars();
     });
 
-    $('chkShowAutoChars').addEventListener('change', (e) => {
+    $('chkShowAutoChars')?.addEventListener('change', (e) => {
       state.showAutoChars = e.target.checked;
       renderChars();
     });
@@ -1500,15 +1526,14 @@
     $('themeModeSeg').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-mode]');
       if (!btn) return;
-      if (state.sfw && btn.dataset.mode === 'roulette') {
-        toast('SFW 模式下不支持 NSFW 轮盘，请先关闭 SFW 或手动挑 SFW 主题', 'error');
-        return;
-      }
       state.themeMode = btn.dataset.mode;
       $('themeModeSeg').querySelectorAll('.seg-item').forEach((b) => b.classList.toggle('active', b === btn));
       renderThemes();
       renderFavView();
       updateCommandAndEta();
+      if (state.themeMode === 'blocks') {
+        window.StudioBlocks?.refreshPreview?.();
+      }
     });
 
     $('themeGrid').addEventListener('click', handleThemeGridClick);
@@ -1641,31 +1666,34 @@
       if (state.sfw) {
         state.body = '';
         $('selectBody').value = '';
-        state.themeMode = 'pick';
-        const sfwSet = new Set(state.meta.themes.filter((t) => t.sfw).map((t) => t.key));
-        state.selectedThemes = state.selectedThemes.filter((k) => sfwSet.has(k));
-        if (!state.selectedThemes.length && sfwSet.has('portrait')) {
-          state.selectedThemes = ['portrait'];
+        if (state.themeMode !== 'blocks') {
+          const sfwSet = new Set(state.meta.themes.filter((t) => t.sfw).map((t) => t.key));
+          state.selectedThemes = state.selectedThemes.filter((k) => sfwSet.has(k));
+          if (!state.selectedThemes.length && sfwSet.has('portrait')) {
+            state.selectedThemes = ['portrait'];
+          }
+          state.themeCatFilter = 'sfw';
+          $('themeCatFilter').querySelectorAll('.seg-item').forEach((b) => b.classList.toggle('active', b.dataset.cat === 'sfw'));
         }
-        state.themeCatFilter = 'sfw';
-        $('themeModeSeg').querySelectorAll('.seg-item').forEach((b) => b.classList.toggle('active', b.dataset.mode === 'pick'));
-        $('themeCatFilter').querySelectorAll('.seg-item').forEach((b) => b.classList.toggle('active', b.dataset.cat === 'sfw'));
       }
       updateBodyHint();
       renderThemes();
       renderFavView();
       updateCommandAndEta();
+      window.StudioBlocks?.refreshPreview?.();
     });
 
     $('selectBody').addEventListener('change', (e) => {
       state.body = e.target.value;
       updateBodyHint();
       updateCommandAndEta();
+      window.StudioBlocks?.refreshPreview?.();
     });
 
     $('inputDrop').addEventListener('input', (e) => {
       state.drop = e.target.value;
       updateCommandAndEta();
+      window.StudioBlocks?.refreshPreview?.();
     });
 
     $('dropQuickTokens').addEventListener('click', (e) => {
@@ -1882,6 +1910,7 @@
         state.meta = await api('/api/meta?refresh=1');
         renderBodyOptions();
         renderAll();
+        window.StudioBlocks?.refresh?.();
         toast(`词表已刷新：${state.meta.chars.length} 角色 / ${state.meta.themes.length} 主题`, 'ok');
       } catch (err) {
         toast(`刷新失败：${err.message}`, 'error');
@@ -1949,6 +1978,21 @@
     }, 15000);
     connectStream();
   }
+
+  window.StudioAppBridge = {
+    getContext: () => ({
+      selectedChars: [...state.selectedChars],
+      sfw: state.sfw,
+      body: state.body,
+      drop: state.drop,
+    }),
+    onBlocksChanged: () => {
+      if (state.themeMode === 'blocks') {
+        $('themeSelectedSummary').textContent = window.StudioBlocks?.getSummaryText?.() || '积木拼装模式';
+        updateCommandAndEta();
+      }
+    },
+  };
 
   init();
 })();

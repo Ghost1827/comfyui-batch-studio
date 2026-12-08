@@ -114,6 +114,7 @@ class PresetStore:
                         "str": float(c.get("str") or 0.0),
                         "trig": str(c.get("trig") or ""),
                         "look": str(c.get("look") or ""),
+                        "outfit": str(c.get("outfit") or ""),
                         "ban_action": list(c.get("ban_action") or []),
                         "is_auto": key.startswith("hf_"),
                     }
@@ -130,6 +131,7 @@ class PresetStore:
                         "cn": cn,
                         "desc": desc,
                         "sfw": bool(t.get("sfw", True)),
+                        "custom": bool(t.get("custom", False)),
                         "no_roulette": bool(t.get("no_roulette", False)),
                         "for_body": list(t.get("for_body") or []),
                         "force_body": str(t.get("force_body") or ""),
@@ -205,6 +207,7 @@ class PresetStore:
                 "str": strength if lora else 0.0,
                 "trig": str(payload.get("trig") or "").strip(),
                 "look": str(payload.get("look") or "").strip(),
+                "outfit": str(payload.get("outfit") or "").strip(),
                 "body": body,
             }
             self._write_raw_unlocked(raw)
@@ -221,5 +224,58 @@ class PresetStore:
             if len(raw["chars"]) <= 1:
                 raise ValueError("至少需要保留 1 个角色预设")
             del raw["chars"][k]
+            self._write_raw_unlocked(raw)
+        return self.get(refresh=True)
+
+    def upsert_theme(self, payload: dict[str, Any]) -> dict[str, Any]:
+        key = str(payload.get("key") or "").strip()
+        if not KEY_RE.match(key):
+            raise ValueError("主题键名须为字母/数字开头，仅含字母、数字、下划线或短横线（最多 48 字符）")
+
+        cn = str(payload.get("cn") or key).strip()
+        desc = str(payload.get("desc") or "").strip()
+        pos = str(payload.get("pos") or "").strip()
+        neg = str(payload.get("neg") or "").strip()
+        poses = [str(x).strip() for x in (payload.get("poses") or []) if str(x).strip()]
+        faces = [str(x).strip() for x in (payload.get("faces") or []) if str(x).strip()]
+        scenes = [str(x).strip() for x in (payload.get("scenes") or []) if str(x).strip()]
+        neg_off = [str(x).strip() for x in (payload.get("neg_off") or []) if str(x).strip()]
+        replace_outfit = bool(payload.get("replace_outfit", False))
+
+        if not (pos or poses or faces or scenes):
+            raise ValueError("主题至少需要包含一组正向词、姿态、表情或场景内容")
+
+        with self._lock:
+            raw = self._load_raw_unlocked(force=True)
+            entry: dict[str, Any] = {
+                "cn": cn,
+                "desc": desc or "由提示词积木保存的自定义主题",
+                "sfw": bool(payload.get("sfw", True)),
+                "custom": True,
+                "poses": poses,
+                "faces": faces,
+                "scenes": scenes,
+                "pos": pos,
+                "neg": neg,
+            }
+            if neg_off:
+                entry["neg_off"] = neg_off
+            if replace_outfit:
+                entry["replace_outfit"] = True
+            raw["themes"][key] = entry
+            self._write_raw_unlocked(raw)
+        return self.get(refresh=True)
+
+    def delete_theme(self, key: str) -> dict[str, Any]:
+        k = (key or "").strip()
+        if not k:
+            raise ValueError("主题键名不能为空")
+        with self._lock:
+            raw = self._load_raw_unlocked(force=True)
+            if k not in raw["themes"]:
+                raise ValueError(f"主题不存在: {k}")
+            if len(raw["themes"]) <= 1:
+                raise ValueError("至少需要保留 1 个主题预设")
+            del raw["themes"][k]
             self._write_raw_unlocked(raw)
         return self.get(refresh=True)

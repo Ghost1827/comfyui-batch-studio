@@ -121,10 +121,6 @@
             <button type="button" class="seg-item" data-body="petite">娇小</button>
             <button type="button" class="seg-item" data-body="mature">成年</button>
           </div>
-          <label class="inline-check" title="显示 chars_auto.ps1 自动导入的 hf_* 角色">
-            <input type="checkbox" id="chkShowAutoChars" />
-            <span>含 hf_*</span>
-          </label>
         </div>
 
         <div class="picker-grid char-grid" id="charGrid" role="listbox" aria-multiselectable="true"></div>
@@ -134,17 +130,18 @@
       <section class="panel" id="secThemes">
         <div class="panel-head">
           <div class="panel-title-group">
-            <h2>主题配置</h2>
-            <span class="panel-count" id="themeSelectedSummary">默认 mixed</span>
+            <h2>主题与提示词</h2>
+            <span class="panel-count" id="themeSelectedSummary">单主题：portrait</span>
           </div>
           <div class="segmented" id="themeModeSeg" role="tablist" aria-label="主题选择模式">
             <button type="button" class="seg-item active" data-mode="pick">自选主题</button>
             <button type="button" class="seg-item" data-mode="roulette">智能轮盘</button>
+            <button type="button" class="seg-item" data-mode="blocks">积木拼装</button>
           </div>
         </div>
 
         <div class="roulette-note" id="themeRouletteNote" hidden>
-          智能轮盘模式已开启（<code>-Theme roulette</code>）。每张图会自动从全部正式非 SFW 主题中，按当前角色的体态档位和动作限制安全过滤后随机抽取，避免零件冲突。
+          智能轮盘模式已开启。每张图会自动从全部可用主题中，按当前角色的体态档位安全过滤后随机抽取。
         </div>
 
         <div id="themePickerBody">
@@ -153,15 +150,77 @@
           <div class="filter-bar">
             <input type="search" class="search-input" id="themeSearch" placeholder="搜主题键名或中文玩法描述..." autocomplete="off" />
             <div class="segmented" id="themeCatFilter" role="tablist" aria-label="主题分类">
-              <button type="button" class="seg-item active" data-cat="formal">正式推荐</button>
+              <button type="button" class="seg-item active" data-cat="all">全部主题</button>
               <button type="button" class="seg-item" data-cat="fav">★ 收藏</button>
               <button type="button" class="seg-item" data-cat="sfw">SFW 治愈</button>
-              <button type="button" class="seg-item" data-cat="tent">顶衣 tent</button>
-              <button type="button" class="seg-item" data-cat="all">全部含测试</button>
+              <button type="button" class="seg-item" data-cat="custom">自定义</button>
             </div>
           </div>
 
           <div class="picker-grid theme-grid" id="themeGrid" role="listbox" aria-multiselectable="true"></div>
+        </div>
+
+        <!-- 防冲突提示词积木工坊 -->
+        <div id="blockBuilderBody" class="block-builder" hidden>
+          <div class="block-toolbar">
+            <div class="block-toolbar-left">
+              <button type="button" class="btn-secondary compact-btn" id="btnBlockInspire" title="按防冲突规则随机搭一套和谐组合">🎲 一键灵感搭配</button>
+              <button type="button" class="text-btn" id="btnBlockClear">清空积木</button>
+              <button type="button" class="text-btn" id="btnOpenPackMgr">📦 积木包管理</button>
+              <button type="button" class="text-btn" id="btnOpenAddBlock">+ 自定义积木</button>
+              <button type="button" class="text-btn accent-text" id="btnSaveBlockTheme">💾 存为自定义主题</button>
+            </div>
+            <div class="block-toolbar-right">
+              <label class="inline-check block-pill-check" title="自动注入质量前置词与防多手/畸形基础负面词，并自动剔除积木 neg_off 冲突负面">
+                <input type="checkbox" id="chkBlockSafety" checked />
+                <span>🛡 防古神底座</span>
+              </label>
+              <label class="inline-check block-pill-check warn-pill" title="老手模式：解除跨槽位冲突置灰限制，允许强行叠放冲突积木">
+                <input type="checkbox" id="chkBlockAllowConflict" />
+                <span>🔓 允许冲突</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="block-conflict-banner" id="blockConflictBanner" hidden></div>
+
+          <div class="block-slots-grid" id="blockSlotsContainer">
+            <div class="log-empty">正在加载防冲突积木词库...</div>
+          </div>
+
+          <div class="block-extra-grid">
+            <div class="setup-row">
+              <label class="setup-label" for="inputBlockExtraPos">自由补充正向词（可选，追加在积木后）</label>
+              <input type="text" class="text-input" id="inputBlockExtraPos" placeholder="如: wind blowing ribbons, sparkling bokeh..." autocomplete="off" />
+            </div>
+            <div class="setup-row">
+              <label class="setup-label" for="inputBlockExtraNeg">自由补充负面词（可选，追加在基础负面后）</label>
+              <input type="text" class="text-input" id="inputBlockExtraNeg" placeholder="如: glasses, hat, crowd..." autocomplete="off" />
+            </div>
+          </div>
+
+          <div class="block-preview-card" id="blockPreviewCard">
+            <div class="block-preview-head">
+              <div class="block-preview-title">
+                <span>实时提示词预览</span>
+                <span class="block-badge ok" id="blockOutfitBadge" hidden>✓ 已自动替换角色默认服装</span>
+                <span class="block-badge warn" id="blockRandBadge" hidden>🎲 含每张随机槽位</span>
+              </div>
+              <button type="button" class="text-btn" id="btnCopyBlockPrompt">复制正向词</button>
+            </div>
+            <div class="block-preview-box">
+              <div class="block-preview-row">
+                <span class="block-preview-tag pos">POS</span>
+                <div class="block-preview-text" id="blockPreviewPos">点选上方积木或点击「🎲 一键灵感搭配」开始拼装...</div>
+              </div>
+              <div class="block-preview-row">
+                <span class="block-preview-tag neg">NEG</span>
+                <div class="block-preview-text neg" id="blockPreviewNeg">—</div>
+              </div>
+              <div class="block-preview-removed" id="blockPreviewRemoved" hidden></div>
+              <div class="block-preview-warns" id="blockPreviewWarns" hidden></div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -180,7 +239,7 @@
         </div>
 
         <div class="roulette-note" id="sceneRouletteNote" hidden>
-          场景轮盘模式已开启（<code>-Scene roulette</code>）。每张图将从全表场景中随机抽选光影环境，并自动排除偏绿水泥墙 <code>concre</code>。
+          场景轮盘模式已开启。每张图将从全表预设场景中随机抽选光影环境。
         </div>
 
         <div id="scenePickerBody" hidden>
@@ -657,8 +716,12 @@
           <input type="text" class="text-input" id="charTrigInput" placeholder="如: alice_character" />
         </div>
         <div class="setup-row">
-          <label class="setup-label" for="charLookInput">外观特征词（发色、瞳色、服饰）</label>
-          <input type="text" class="text-input" id="charLookInput" placeholder="如: silver hair, blue eyes, white dress" />
+          <label class="setup-label" for="charLookInput">外貌特征词（发色、瞳色、五官特征 — 换装时始终保留）</label>
+          <input type="text" class="text-input" id="charLookInput" placeholder="如: silver hair, long hair, blue eyes" />
+        </div>
+        <div class="setup-row">
+          <label class="setup-label" for="charOutfitInput">默认服装词（可选 — 积木选择新服装时自动替换防混穿）</label>
+          <input type="text" class="text-input" id="charOutfitInput" placeholder="如: white dress, ribbon collar, knee socks" />
         </div>
         <div class="setup-row">
           <label class="setup-label" for="charBodySelect">体态档位</label>
@@ -680,10 +743,145 @@
     </div>
   </div>
 
+  <!-- Block Pack Manager Modal -->
+  <div class="studio-modal" id="packManagerModal" hidden role="dialog" aria-modal="true" aria-label="积木包管理与导入">
+    <div class="studio-modal-backdrop" id="packManagerBackdrop"></div>
+    <div class="studio-modal-dialog">
+      <div class="studio-modal-head">
+        <div>
+          <h2>📦 积木包管理与导入</h2>
+          <p class="studio-modal-sub">支持独立 .json 分包热加载、一键启停、导出分享，以及在线防冲突校验。</p>
+        </div>
+        <button type="button" class="text-btn" id="btnClosePackMgr">关闭</button>
+      </div>
+      <div class="studio-modal-body">
+        <div class="setup-section">
+          <div class="setup-sec-title">已安装的积木包</div>
+          <div class="pack-list" id="packListBox"></div>
+        </div>
+        <div class="setup-section">
+          <div class="setup-sec-title">导入新积木包（上传 .json 文件或粘贴 AI 生成的 JSON）</div>
+          <div class="setup-inline">
+            <input type="file" id="packFileInput" accept=".json,application/json" hidden />
+            <button type="button" class="btn-secondary compact-btn" id="btnChoosePackFile">选择 .json 文件</button>
+            <button type="button" class="btn-secondary compact-btn" id="btnValidatePack">仅校验格式与冲突</button>
+            <button type="button" class="btn-primary compact-btn" id="btnImportPack">校验并导入</button>
+          </div>
+          <textarea class="pack-json-textarea" id="packJsonInput" rows="7" placeholder='粘贴符合 docs/BLOCK_PACK_SPEC_zh-CN.md 的积木包 JSON，例如 {"schema_version":1,"pack_id":"my_pack","name":"我的风格包","blocks":[...]}'></textarea>
+          <div class="pack-validate-out" id="packValidateOut" hidden></div>
+        </div>
+      </div>
+      <div class="studio-modal-foot">
+        <button type="button" class="text-btn" id="btnOpenBlockPacksDir">打开 block_packs 文件夹</button>
+        <div class="studio-modal-foot-right">
+          <button type="button" class="btn-secondary compact-btn" id="btnDonePackMgr">完成</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Custom Single Block Modal -->
+  <div class="studio-modal" id="customBlockModal" hidden role="dialog" aria-modal="true" aria-label="添加自定义积木">
+    <div class="studio-modal-backdrop" id="customBlockBackdrop"></div>
+    <div class="studio-modal-dialog studio-modal-sm">
+      <div class="studio-modal-head">
+        <div>
+          <h2>+ 添加自定义积木</h2>
+          <p class="studio-modal-sub">保存到个人 _custom.json 积木包，支持随时导出分享。</p>
+        </div>
+        <button type="button" class="text-btn" id="btnCloseCustomBlock">关闭</button>
+      </div>
+      <div class="studio-modal-body">
+        <div class="setup-grid-2">
+          <div class="setup-row">
+            <label class="setup-label" for="cbSlotSelect">所属槽位 *</label>
+            <select class="select-input" id="cbSlotSelect"></select>
+          </div>
+          <div class="setup-row">
+            <label class="setup-label" for="cbLabelInput">显示名称 *</label>
+            <input type="text" class="text-input" id="cbLabelInput" placeholder="如: 樱花树下回眸" />
+          </div>
+        </div>
+        <div class="setup-row">
+          <label class="setup-label" for="cbIdInput">积木 ID（可选，留空自动生成）</label>
+          <input type="text" class="text-input" id="cbIdInput" placeholder="如: custom_sakura_glance" />
+        </div>
+        <div class="setup-row">
+          <label class="setup-label" for="cbPosInput">正向提示词（pos）*</label>
+          <input type="text" class="text-input" id="cbPosInput" placeholder="如: under cherry blossom tree, looking back softly" />
+        </div>
+        <div class="setup-grid-2">
+          <div class="setup-row">
+            <label class="setup-label" for="cbNegInput">追加负面词（neg，可选）</label>
+            <input type="text" class="text-input" id="cbNegInput" placeholder="可选" />
+          </div>
+          <div class="setup-row">
+            <label class="setup-label" for="cbNegOffInput">解除基础负面（neg_off，逗号分隔）</label>
+            <input type="text" class="text-input" id="cbNegOffInput" placeholder="如: monochrome, blurry" />
+          </div>
+        </div>
+        <div class="setup-row">
+          <label class="setup-label">语义互斥标签（excl_tags，可选 — 自动跨包避冲突）</label>
+          <div class="cb-tag-grid" id="cbExclTagGrid"></div>
+        </div>
+        <div class="setup-row">
+          <label class="setup-label" for="cbDescInput">简短说明（可选）</label>
+          <input type="text" class="text-input" id="cbDescInput" placeholder="悬停提示说明" />
+        </div>
+      </div>
+      <div class="studio-modal-foot">
+        <span></span>
+        <div class="studio-modal-foot-right">
+          <button type="button" class="btn-secondary compact-btn" id="btnCancelCustomBlock">取消</button>
+          <button type="button" class="btn-primary compact-btn" id="btnSaveCustomBlock">保存积木</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Save Block Combo as Custom Theme Modal -->
+  <div class="studio-modal" id="saveBlockThemeModal" hidden role="dialog" aria-modal="true" aria-label="保存积木组合为自定义主题">
+    <div class="studio-modal-backdrop" id="saveBlockThemeBackdrop"></div>
+    <div class="studio-modal-dialog studio-modal-sm">
+      <div class="studio-modal-head">
+        <div>
+          <h2>💾 存为自定义主题</h2>
+          <p class="studio-modal-sub">将当前积木组合沉淀为正式主题，后续可在「自选主题 → 自定义」和「智能轮盘」里直接复用。</p>
+        </div>
+        <button type="button" class="text-btn" id="btnCloseSaveTheme">关闭</button>
+      </div>
+      <div class="studio-modal-body">
+        <div class="setup-grid-2">
+          <div class="setup-row">
+            <label class="setup-label" for="stKeyInput">主题键名（字母/数字）*</label>
+            <input type="text" class="text-input" id="stKeyInput" placeholder="如: my_sunset_cafe" />
+          </div>
+          <div class="setup-row">
+            <label class="setup-label" for="stCnInput">主题中文名 *</label>
+            <input type="text" class="text-input" id="stCnInput" placeholder="如: 落日咖啡馆连拍" />
+          </div>
+        </div>
+        <div class="setup-row">
+          <label class="setup-label" for="stDescInput">玩法说明</label>
+          <input type="text" class="text-input" id="stDescInput" placeholder="如: 半身肖像 + 咖啡馆 + 黄金日落暖光" />
+        </div>
+        <div class="setup-hint" id="stSummaryHint"></div>
+      </div>
+      <div class="studio-modal-foot">
+        <span></span>
+        <div class="studio-modal-foot-right">
+          <button type="button" class="btn-secondary compact-btn" id="btnCancelSaveTheme">取消</button>
+          <button type="button" class="btn-primary compact-btn" id="btnConfirmSaveTheme">保存到主题库</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast container -->
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
   <script src="/static/app.js"></script>
+  <script src="/static/blocks.js"></script>
   <script src="/static/setup.js"></script>
 </body>
 </html>

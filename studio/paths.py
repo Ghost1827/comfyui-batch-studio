@@ -46,7 +46,7 @@ def get_data_root() -> Path:
     else:
         root = get_bundle_root() / "_userdata"
 
-    for sub in ("", "presets", "_uploads", "_tmp", "_thumb_cache", "logs"):
+    for sub in ("", "presets", "presets/block_packs", "_uploads", "_tmp", "_thumb_cache", "logs"):
         (root / sub if sub else root).mkdir(parents=True, exist_ok=True)
     return root
 
@@ -66,3 +66,7 @@ def get_workflows_root() -> Path:
 
 def get_default_presets_path() -> Path:
     return get_bundle_root() / "studio" / "default_presets.json"
+
+
+def get_default_blocks_path() -> Path:
+    return get_bundle_root() / "studio" / "default_blocks.json"

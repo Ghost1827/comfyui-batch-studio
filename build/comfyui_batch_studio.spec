@@ -9,6 +9,7 @@ datas = [
     (str(ROOT / "ui" / "static"), "ui/static"),
     (str(ROOT / "workflows"), "workflows"),
     (str(ROOT / "studio" / "default_presets.json"), "studio"),
+    (str(ROOT / "studio" / "default_blocks.json"), "studio"),
     (str(ROOT / "LICENSE"), "."),
 ]
 

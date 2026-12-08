@@ -45,6 +45,11 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from studio import APP_NAME, __version__
+from studio.blocks import (
+    BlockStore,
+    compile_block_prompt,
+    evaluate_selection_conflicts,
+)
 from studio.config import ConfigManager
 from studio.engine import BatchEngine, query_comfy_models
 from studio.paths import get_bundle_root, get_data_root, get_ui_root, is_frozen
@@ -373,6 +378,7 @@ class JobRunner:
         self,
         config: ConfigManager,
         preset_store: PresetStore,
+        block_store: BlockStore,
         hub: EventHub,
         comfy: ComfyController,
         upload_root: Path,
@@ -380,6 +386,7 @@ class JobRunner:
     ) -> None:
         self.config = config
         self.preset_store = preset_store
+        self.block_store = block_store
         self.hub = hub
         self.comfy = comfy
         self.upload_root = upload_root
@@ -442,8 +449,42 @@ class JobRunner:
         if bad_chars:
             raise ValueError(f"包含未知角色键名: {', '.join(bad_chars)}")
 
-        theme_mode = str(payload.get("theme_mode") or "pick").strip()
-        if theme_mode == "roulette":
+        theme_mode = str(payload.get("theme_mode") or "pick").strip().lower()
+        blocks_config: dict[str, Any] | None = None
+        if theme_mode == "blocks":
+            themes = ["blocks"]
+            raw_b = payload.get("blocks_config") or {}
+            if not isinstance(raw_b, dict):
+                raise ValueError("blocks_config 必须是 JSON 对象")
+            cat = self.block_store.get_catalog()
+            bmap = cat["block_map"]
+            sel_ids = [str(x).strip() for x in (raw_b.get("selected") or []) if str(x).strip()]
+            bad_ids = [bid for bid in sel_ids if bid not in bmap]
+            if bad_ids:
+                raise ValueError(f"包含未加载或已禁用的积木 ID: {', '.join(bad_ids)}")
+            rand_slots = [str(x).strip() for x in (raw_b.get("random_slots") or []) if str(x).strip()]
+            extra_pos = str(raw_b.get("extra_pos") or "").strip()
+            extra_neg = str(raw_b.get("extra_neg") or "").strip()
+            safety_base = bool(raw_b.get("safety_base", True))
+            allow_conflicts = bool(raw_b.get("allow_conflicts", False))
+            if not sel_ids and not rand_slots and not extra_pos:
+                raise ValueError("积木模式下请至少点选 1 块积木、开启 1 个「每张随机」槽位或填写补充正向词")
+            if not allow_conflicts:
+                confs = evaluate_selection_conflicts(sel_ids, bmap)
+                if confs:
+                    first = confs[0]
+                    raise ValueError(
+                        f"积木冲突：「{first['a_label']}」与「{first['b_label']}」{first['reason']}（如需强制生成请开启「允许冲突」）"
+                    )
+            blocks_config = {
+                "selected": sel_ids,
+                "random_slots": rand_slots,
+                "extra_pos": extra_pos,
+                "extra_neg": extra_neg,
+                "safety_base": safety_base,
+                "allow_conflicts": allow_conflicts,
+            }
+        elif theme_mode == "roulette":
             themes = ["roulette"]
         else:
             themes = [str(x).strip() for x in (payload.get("themes") or []) if str(x).strip()]
@@ -453,7 +494,7 @@ class JobRunner:
             if bad_themes:
                 raise ValueError(f"包含未知主题键名: {', '.join(bad_themes)}")
 
-        scene_mode = str(payload.get("scene_mode") or "default").strip()
+        scene_mode = "default" if theme_mode == "blocks" else str(payload.get("scene_mode") or "default").strip()
         scenes: list[str] = []
         if scene_mode == "roulette":
             scenes = ["roulette"]
@@ -543,7 +584,9 @@ class JobRunner:
 
         args_obj = {
             "chars": chars,
+            "theme_mode": theme_mode,
             "themes": themes,
+            "blocks_config": blocks_config,
             "scenes": scenes,
             "count": count,
             "seed": seed,
@@ -558,11 +601,18 @@ class JobRunner:
             "lora_str": lora_str,
         }
 
-        summary_parts = [
-            f"studio-engine --chars {','.join(chars)}",
-            f"--themes {','.join(themes)}",
-            f"--count {count}",
-        ]
+        if theme_mode == "blocks" and blocks_config:
+            summary_parts = [
+                f"studio-engine --mode blocks --chars {','.join(chars)}",
+                f"--blocks {len(blocks_config['selected'])}sel/{len(blocks_config['random_slots'])}rand",
+                f"--count {count}",
+            ]
+        else:
+            summary_parts = [
+                f"studio-engine --chars {','.join(chars)}",
+                f"--themes {','.join(themes)}",
+                f"--count {count}",
+            ]
         if scenes:
             summary_parts.append(f"--scenes {','.join(scenes)}")
         if skip_hires:
@@ -719,6 +769,7 @@ class JobRunner:
                 output_root=out_root,
                 stop_event=self._stop_event,
                 stop_at=stop_at,
+                block_catalog=self.block_store.get_catalog(),
                 on_log=self._append_log,
                 on_batch_created=on_batch_created,
                 on_progress=on_progress,
@@ -1358,6 +1409,7 @@ def _open_local_dir(path: Path) -> None:
 def make_handler(
     config: ConfigManager,
     preset_store: PresetStore,
+    block_store: BlockStore,
     hub: EventHub,
     comfy: ComfyController,
     runner: JobRunner,
@@ -1507,6 +1559,26 @@ def make_handler(
                 if path == "/api/meta":
                     refresh = qs.get("refresh", ["0"])[0] == "1"
                     self._send_json(200, preset_store.get(refresh=refresh))
+                    return
+
+                if path == "/api/blocks":
+                    refresh = qs.get("refresh", ["0"])[0] == "1"
+                    self._send_json(200, block_store.get_public_payload(refresh=refresh))
+                    return
+
+                if path == "/api/blocks/pack/export":
+                    pack_id = qs.get("pack_id", [""])[0]
+                    fname, pack_data = block_store.export_pack(pack_id)
+                    raw_bytes = json.dumps(pack_data, ensure_ascii=False, indent=2).encode("utf-8")
+                    self.close_connection = True
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(raw_bytes)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{urllib.parse.quote(fname)}")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(raw_bytes)
                     return
 
                 if path == "/api/prefs":
@@ -1718,6 +1790,91 @@ def make_handler(
                     self._send_json(200, {"ok": True, "meta": meta})
                     return
 
+                if path == "/api/presets/theme":
+                    payload = self._read_json_body()
+                    meta = preset_store.upsert_theme(payload)
+                    self._send_json(200, {"ok": True, "meta": meta})
+                    return
+
+                if path == "/api/presets/theme/delete":
+                    payload = self._read_json_body()
+                    meta = preset_store.delete_theme(str(payload.get("key") or ""))
+                    self._send_json(200, {"ok": True, "meta": meta})
+                    return
+
+                if path == "/api/blocks/preview":
+                    payload = self._read_json_body()
+                    cat = block_store.get_catalog()
+                    bmap = cat["block_map"]
+                    presets_raw = preset_store.get_raw()
+                    chars_map = presets_raw.get("chars") or {}
+                    bodies_map = presets_raw.get("bodies") or {}
+                    req_chars = payload.get("chars") or []
+                    char_key = str(req_chars[0]).strip() if isinstance(req_chars, list) and req_chars else ""
+                    ch = chars_map.get(char_key) or (next(iter(chars_map.values()), {}) if chars_map else {})
+                    sfw_only = bool(payload.get("sfw", False))
+                    body_key = str(payload.get("body") or "").strip() or (
+                        "sfw" if sfw_only and "sfw" in bodies_map else str(ch.get("body") or "standard")
+                    )
+                    bp = bodies_map.get(body_key) or {}
+                    sel_ids = [str(x).strip() for x in (payload.get("selected") or []) if str(x).strip()]
+                    chosen_objs = [bmap[bid] for bid in sel_ids if bid in bmap]
+                    confs = evaluate_selection_conflicts(sel_ids, bmap)
+                    drop_raw = payload.get("drop", "")
+                    drops = (
+                        [str(x).strip() for x in drop_raw if str(x).strip()]
+                        if isinstance(drop_raw, list)
+                        else [x.strip() for x in str(drop_raw or "").split(",") if x.strip()]
+                    )
+                    compiled = compile_block_prompt(
+                        ch,
+                        bp,
+                        chosen_objs,
+                        presets_raw,
+                        extra_pos=str(payload.get("extra_pos") or "").strip(),
+                        extra_neg=str(payload.get("extra_neg") or "").strip(),
+                        safety_base=bool(payload.get("safety_base", True)),
+                        drops=drops,
+                        sfw_only=sfw_only,
+                    )
+                    self._send_json(200, {"ok": True, "conflicts": confs, **compiled})
+                    return
+
+                if path == "/api/blocks/validate":
+                    payload = self._read_json_body()
+                    pack_obj = payload.get("pack", payload) if isinstance(payload, dict) and "pack" in payload else payload
+                    self._send_json(200, block_store.validate_pack(pack_obj))
+                    return
+
+                if path == "/api/blocks/pack/import":
+                    payload = self._read_json_body()
+                    pack_obj = payload.get("pack", payload) if isinstance(payload, dict) and "pack" in payload else payload
+                    self._send_json(200, block_store.import_pack(pack_obj))
+                    return
+
+                if path == "/api/blocks/pack/toggle":
+                    payload = self._read_json_body()
+                    self._send_json(
+                        200,
+                        block_store.toggle_pack(str(payload.get("pack_id") or ""), bool(payload.get("enabled", True))),
+                    )
+                    return
+
+                if path == "/api/blocks/pack/delete":
+                    payload = self._read_json_body()
+                    self._send_json(200, block_store.delete_pack(str(payload.get("pack_id") or "")))
+                    return
+
+                if path == "/api/blocks/item":
+                    payload = self._read_json_body()
+                    self._send_json(200, block_store.upsert_custom_block(payload))
+                    return
+
+                if path == "/api/blocks/item/delete":
+                    payload = self._read_json_body()
+                    self._send_json(200, block_store.delete_custom_block(str(payload.get("id") or "")))
+                    return
+
                 if path == "/api/system/open_dir":
                     payload = self._read_json_body()
                     which = str(payload.get("which") or "output").strip()
@@ -1725,6 +1882,8 @@ def make_handler(
                         target = config.output_path()
                     elif which == "presets":
                         target = preset_store.path.parent
+                    elif which == "block_packs":
+                        target = block_store.packs_dir
                     elif which == "data":
                         target = data_root
                     else:
@@ -1847,9 +2006,10 @@ def create_app_server(
 
     config = ConfigManager(droot / "config.json")
     preset_store = PresetStore(config, droot / "presets" / "presets.json")
+    block_store = BlockStore(droot / "presets" / "block_packs", preset_store)
     hub = EventHub()
     comfy = ComfyController(config)
-    runner = JobRunner(config, preset_store, hub, comfy, upload_root, refs_root)
+    runner = JobRunner(config, preset_store, block_store, hub, comfy, upload_root, refs_root)
     fav_store = FavStore(droot / "gallery_favs.json")
     gallery = GalleryManager(config, preset_store, fav_store, thumb_root)
     prefs_store = UiPrefsStore(droot / "ui_prefs.json")
@@ -1864,6 +2024,7 @@ def create_app_server(
             handler_cls = make_handler(
                 config=config,
                 preset_store=preset_store,
+                block_store=block_store,
                 hub=hub,
                 comfy=comfy,
                 runner=runner,
@@ -1887,6 +2048,7 @@ def create_app_server(
     ctx = {
         "config": config,
         "preset_store": preset_store,
+        "block_store": block_store,
         "hub": hub,
         "comfy": comfy,
         "runner": runner,

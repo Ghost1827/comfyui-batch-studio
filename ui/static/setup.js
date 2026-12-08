@@ -200,6 +200,7 @@
     $('charStrInput').value = '0.85';
     $('charTrigInput').value = '';
     $('charLookInput').value = '';
+    if ($('charOutfitInput')) $('charOutfitInput').value = '';
     $('charBodySelect').value = 'standard';
     $('charModal').hidden = false;
     if (!cachedModels.loras.length) {
@@ -231,6 +232,7 @@
         str: parseFloat($('charStrInput').value || '0.85'),
         trig: ($('charTrigInput').value || '').trim(),
         look: ($('charLookInput').value || '').trim(),
+        outfit: ($('charOutfitInput')?.value || '').trim(),
         body: $('charBodySelect').value || 'standard',
       };
       await reqJson('/api/presets/char', {

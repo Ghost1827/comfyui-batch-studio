@@ -75,7 +75,8 @@
       "lora": "",
       "str": 0.0,
       "trig": "",
-      "look": "silver hair, long flowing hair, amber eyes, delicate hair ornament, stylish casual outfit",
+      "look": "silver hair, long flowing hair, amber eyes, delicate hair ornament",
+      "outfit": "stylish casual outfit",
       "body": "standard"
     },
     "example_mage": {
@@ -83,7 +84,8 @@
       "lora": "",
       "str": 0.85,
       "trig": "",
-      "look": "blue hair, starry eyes, witch hat, navy cape with gold trim, holding glowing lantern",
+      "look": "blue hair, starry eyes",
+      "outfit": "witch hat, navy cape with gold trim, holding glowing lantern",
       "body": "standard"
     },
     "example_knight": {
@@ -91,7 +93,8 @@
       "lora": "",
       "str": 0.85,
       "trig": "",
-      "look": "blonde hair, high ponytail, emerald eyes, white tunic with light silver pauldrons, red scarf",
+      "look": "blonde hair, high ponytail, emerald eyes",
+      "outfit": "white tunic with light silver pauldrons, red scarf",
       "body": "mature"
     }
   },

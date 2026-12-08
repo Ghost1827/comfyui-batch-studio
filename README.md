@@ -17,7 +17,7 @@ A lightweight, modular **local + Google Colab hybrid batch image-generation stud
 
 ## Install (Windows One-Click Installer — Recommended)
 
-1. Download **`ComfyUI-Batch-Studio-Setup-v1.0.0.exe`** from [**GitHub Releases**](https://github.com/Ghost1827/comfyui-batch-studio/releases/latest) (no Python installation or admin privileges required by default).
+1. Download **`ComfyUI-Batch-Studio-Setup-v1.1.0.exe`** from [**GitHub Releases**](https://github.com/Ghost1827/comfyui-batch-studio/releases/latest) (no Python installation or admin privileges required by default).
 2. Launch **ComfyUI Batch Studio** — it runs silently in the **Windows System Tray** and opens the darkroom Web Console at `http://127.0.0.1:8192/`.
 3. Complete the **30-second First-Run Setup Wizard**:
    - Point to your running ComfyUI URL (default `http://127.0.0.1:8188`) and click **Probe Models** to auto-detect your installed Checkpoints, VAEs, and LoRAs;
@@ -30,6 +30,12 @@ A lightweight, modular **local + Google Colab hybrid batch image-generation stud
 
 ## Key Features
 
+- **Anti-Conflict Prompt Block Builder & Pack Ecosystem (`v1.1.0`, `studio/blocks.py`)**
+  - Click-to-assemble **8 structured slots** (mutually-exclusive single-select: Framing, Pose, Outfit, Scene, Art Style; capped multi-select: Lighting ≤2, Expression ≤2, Props ≤3) with **72 curated SFW starter blocks**.
+  - **Dual-Layer Conflict Engine**: combines **8 standard semantic exclusion axes** (`env:*`, `time:*`, `weather:*`, `light:*`, `posture:*`, `scope:*`, `mood:*`, `color:*`), **exclusive resource tags** (`res:both_hands`, `res:one_hand_busy`, etc.), and symmetric explicit ID rules — soft-locking conflicting chips with instant tooltips plus a power-user override switch.
+  - **Anti-Collapse Guard & Smart Outfit Replacement**: toggleable Safety Base (quality prefix + anti-deformity negative + automatic `neg_off` stripping for styles like monochrome ink); characters split `look` (hair/eyes) from `outfit`, so picking an Outfit block cleanly replaces clothing without identity clash.
+  - **Per-Slot `🎲 Random` Batch Rolling & Save as Theme**: lock your framing/scene while rolling compatible poses/expressions per image, or save any combo as a reusable custom theme.
+  - **Drop-In Block Packs & AI Authoring Rulebook**: import/validate/toggle/export modular `block_packs/*.json` packs right in the Web UI. Read the [**Block Pack Spec**](./docs/BLOCK_PACK_SPEC.md) and the [**AI Conflict Judgment & Conversion Guide**](./docs/AI_BLOCK_PACK_GUIDE.md) (with a copy-paste prompt template to let any LLM convert raw word lists into conflict-safe packs).
 - **Pure-Python Core Batch Engine (`studio/`)**
   - Zero third-party runtime dependencies for generation (`urllib` + standard library).
   - Supports **0 / 1 / 2 / 3 LoRA stacking** with automatic total-weight cap attenuation (`<= 2.2`), fast pass (`832x1216`) vs. 2-stage **Hires Fix** (`1248x1824`, `dpmpp_2m / karras`, `CFG 5.0`, `denoise 0.45`), embedded/external VAE auto-wiring, DryRun job inspection, and graceful dual-mode stop (by count or duration/clock time).
@@ -52,16 +58,21 @@ comfyui-batch-studio/
 ├── studio/
 │   ├── paths.py              # Source / portable / installed (%APPDATA%) path resolver
 │   ├── config.py             # Thread-safe persistent config.json manager
-│   ├── presets.py            # Hot-reloading JSON preset store (chars/themes/scenes/bodies)
+│   ├── presets.py            # Hot-reloading JSON preset store (chars look/outfit, custom themes)
 │   ├── default_presets.json  # Clean SFW starter pack (works with 0 LoRAs out of the box)
-│   ├── engine.py             # Pure-Python ComfyUI batch engine (0-3 LoRA, Hires, embedded VAE)
+│   ├── blocks.py             # Dual-layer anti-conflict block engine, validator & pack store
+│   ├── default_blocks.json   # 72 curated SFW blocks across 8 slots (core_sfw)
+│   ├── engine.py             # Pure-Python ComfyUI batch engine (Theme & Block modes, 0-3 LoRA, Hires)
 │   ├── tray.py               # Windows system tray menu & HKCU autostart toggle
 │   └── app_entry.py          # Desktop .exe entry point (single-instance mutex + log rotation)
+├── docs/
+│   ├── BLOCK_PACK_SPEC.md          # Block Pack JSON Schema v1 (EN / zh-CN)
+│   └── AI_BLOCK_PACK_GUIDE.md      # 7-Dimension Conflict Rulebook & LLM Prompt Template (EN / zh-CN)
 ├── ui/
-│   ├── server.py             # Embedded HTTP/SSE backend (port 8192 + IP whitelist)
-│   ├── index.html            # Darkroom Web Console + First-Run Setup Wizard & Add Character modal
+│   ├── server.py             # Embedded HTTP/SSE backend (port 8192 + IP whitelist + /api/blocks/*)
+│   ├── index.html            # Darkroom Web Console + Prompt Block Builder + Setup/Pack Modals
 │   ├── gallery.html          # Same-port Remote Gallery (/gallery) with synced bookmarks
-│   └── static/               # Frontend JS/CSS (app.js, setup.js, gallery.js) + PWA assets
+│   └── static/               # Frontend JS/CSS (app.js, blocks.js, setup.js, gallery.js) + PWA assets
 ├── build/
 │   ├── make_icon.py          # Multi-size Windows .ico generator
 │   ├── comfyui_batch_studio.spec  # PyInstaller --onedir build spec

@@ -14,6 +14,12 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+from .blocks import (
+    compile_block_prompt,
+    evaluate_selection_conflicts,
+    roll_compatible_blocks,
+)
+
 
 LORA_TOTAL_CAP = 2.2
 POLL_INTERVAL = 1.2
@@ -92,8 +98,9 @@ def plan_jobs(
     presets_raw: dict[str, Any],
     cfg: dict[str, Any],
     rng: random.Random | None = None,
+    block_catalog: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Expand high-level UI arguments + presets into concrete per-image jobs."""
+    """Expand high-level UI arguments + presets (or prompt blocks) into concrete per-image jobs."""
     rng = rng or random.Random()
     warnings: list[str] = []
 
@@ -108,6 +115,7 @@ def plan_jobs(
     if not char_keys:
         raise ValueError("未找到有效角色预设，请检查角色选择或 presets.json")
 
+    theme_mode = str(args_obj.get("theme_mode") or "pick").strip().lower()
     req_themes = list(args_obj.get("themes") or [])
     sfw_only = bool(args_obj.get("sfw", False))
     body_override = str(args_obj.get("body") or "").strip()
@@ -127,7 +135,114 @@ def plan_jobs(
     sampler = str(cfg.get("default_sampler", "dpmpp_2m"))
     scheduler = str(cfg.get("default_scheduler", "karras"))
 
-    all_scene_keys = [k for k in scenes_map.keys() if k != "concre"]
+    # ---- Block Builder Mode ----
+    if theme_mode == "blocks":
+        bcfg = args_obj.get("blocks_config") or {}
+        block_map: dict[str, dict[str, Any]] = {}
+        if block_catalog:
+            if isinstance(block_catalog.get("block_map"), dict):
+                block_map = block_catalog["block_map"]
+            elif isinstance(block_catalog.get("blocks"), list):
+                block_map = {b["id"]: b for b in block_catalog["blocks"] if isinstance(b, dict) and b.get("id")}
+
+        selected_ids = [str(x).strip() for x in (bcfg.get("selected") or []) if str(x).strip()]
+        unknown_ids = [bid for bid in selected_ids if bid not in block_map]
+        if unknown_ids:
+            raise ValueError(f"包含未加载或已禁用的积木 ID: {', '.join(unknown_ids)}")
+
+        random_slots = [str(x).strip() for x in (bcfg.get("random_slots") or []) if str(x).strip()]
+        extra_pos = str(bcfg.get("extra_pos") or "").strip()
+        extra_neg = str(bcfg.get("extra_neg") or "").strip()
+        safety_base = bool(bcfg.get("safety_base", True))
+        allow_conflicts = bool(bcfg.get("allow_conflicts", False))
+
+        if not selected_ids and not random_slots and not extra_pos:
+            raise ValueError("积木模式下请至少点选 1 块积木、开启 1 个「每张随机」槽位，或填写自由补充正向词")
+
+        sel_conflicts = evaluate_selection_conflicts(selected_ids, block_map)
+        if sel_conflicts and not allow_conflicts:
+            first = sel_conflicts[0]
+            raise ValueError(
+                f"所选积木存在冲突：「{first['a_label']}」与「{first['b_label']}」{first['reason']}。请调整或开启「允许冲突」。"
+            )
+        if sel_conflicts and allow_conflicts:
+            warnings.append(f"提示：已开启「允许冲突」老手模式，当前包含 {len(sel_conflicts)} 组冲突积木，请留意画面稳定性。")
+        if not safety_base:
+            warnings.append("提示：已关闭「防古神安全底座」，未注入默认质量前置与防畸形基础负面词。")
+
+        jobs = []
+        cap_scaled = 0
+        for idx in range(count):
+            ck = char_keys[idx % len(char_keys)]
+            ch = chars_map[ck] or {}
+            char_body = body_override or ("sfw" if sfw_only and "sfw" in bodies_map else str(ch.get("body") or "standard"))
+            bp = bodies_map.get(char_body) or {}
+
+            chosen_ids, rolled_map = roll_compatible_blocks(selected_ids, random_slots, block_map, rng)
+            chosen_objs = [block_map[bid] for bid in chosen_ids if bid in block_map]
+
+            compiled = compile_block_prompt(
+                ch,
+                bp,
+                chosen_objs,
+                presets_raw,
+                extra_pos=extra_pos,
+                extra_neg=extra_neg,
+                safety_base=safety_base,
+                drops=drops,
+                sfw_only=sfw_only,
+            )
+
+            slots_list: list[dict[str, Any]] = []
+            char_lora = str(ch.get("lora") or "").strip()
+            char_str = float(ch.get("str") or 0.0)
+            if char_lora and char_str > 0:
+                slots_list.append({"name": char_lora, "str": round(char_str, 3), "role": "char"})
+
+            total_str = sum(float(s["str"]) for s in slots_list)
+            if total_str > LORA_TOTAL_CAP and total_str > 0:
+                scale = LORA_TOTAL_CAP / total_str
+                for s in slots_list:
+                    s["str"] = round(float(s["str"]) * scale, 3)
+                cap_scaled += 1
+
+            scene_lbl = next((b.get("label") or b["id"] for b in chosen_objs if b.get("slot") == "scene"), "blocks")
+            job_seed = (base_seed + idx) if base_seed >= 0 else -1
+            prefix = f"{ck}_{idx + 1:03d}"
+            jobs.append(
+                {
+                    "index": idx + 1,
+                    "prefix": prefix,
+                    "char": ck,
+                    "theme": "blocks",
+                    "scene": scene_lbl,
+                    "body": char_body,
+                    "blocks": chosen_ids,
+                    "rolled": rolled_map,
+                    "outfit_replaced": compiled["outfit_replaced"],
+                    "removed_neg": compiled["removed_neg"],
+                    "prompt": compiled["prompt"],
+                    "negative": compiled["negative"],
+                    "seed": job_seed,
+                    "width": width,
+                    "height": height,
+                    "steps": steps,
+                    "cfg": round(eff_cfg, 2),
+                    "sampler": sampler,
+                    "scheduler": scheduler,
+                    "hires_denoise": round(eff_denoise, 3),
+                    "skip_hires": skip_hires,
+                    "slots": [{"name": s["name"], "str": s["str"]} for s in slots_list],
+                }
+            )
+
+        if cap_scaled > 0:
+            warnings.append(f"提示：有 {cap_scaled} 条作业 LoRA 权重合计超过 {LORA_TOTAL_CAP}，已按比例自动衰减防止过拟合。")
+        if eff_cfg >= 6.5:
+            warnings.append(f"警告：当前 CFG={eff_cfg:g} 偏高（SDXL/Illustrious 建议 5.0–6.0 以免画面过烤）。")
+        return jobs, warnings
+
+    all_scene_keys = list(scenes_map.keys())
 
     def _scene_tags(sk: str) -> str:
         val = scenes_map.get(sk)
@@ -189,11 +304,15 @@ def plan_jobs(
             picked_scene = _pick_nonempty(th_scenes, rng)
             scene_text = _scene_tags(picked_scene) if picked_scene in scenes_map else picked_scene
 
+        replace_outfit = bool(th.get("replace_outfit", False))
+        char_outfit = "" if replace_outfit else str(ch.get("outfit") or "")
+
         pos_parts = [
             quality_prefix,
             str(bp.get("pos") or ""),
             str(ch.get("trig") or ""),
             str(ch.get("look") or ""),
+            char_outfit,
             pose,
             face,
             extra,
@@ -208,8 +327,9 @@ def plan_jobs(
         if sfw_only:
             neg_parts.append("nsfw, nude, explicit")
 
+        th_neg_off = [str(x).strip() for x in (th.get("neg_off") or []) if str(x).strip()]
         prompt = _clean_tags(pos_parts, drops=drops)
-        negative = _clean_tags(neg_parts, drops=drops)
+        negative = _clean_tags(neg_parts, drops=list(drops) + th_neg_off)
 
         slots: list[dict[str, Any]] = []
         char_lora = str(ch.get("lora") or "").strip()
@@ -485,6 +605,7 @@ class BatchEngine:
         output_root: Path,
         stop_event: threading.Event,
         stop_at: float | None = None,
+        block_catalog: dict[str, Any] | None = None,
         on_log: Callable[[str, str], None] | None = None,
         on_batch_created: Callable[[Path], None] | None = None,
         on_progress: Callable[[int, int], None] | None = None,
@@ -492,7 +613,7 @@ class BatchEngine:
     ) -> dict[str, Any]:
         log = on_log or (lambda _lvl, _msg: None)
 
-        jobs, warnings = plan_jobs(args_obj, presets_raw, cfg)
+        jobs, warnings = plan_jobs(args_obj, presets_raw, cfg, block_catalog=block_catalog)
         for w in warnings:
             log("warn", w)
 
@@ -510,7 +631,10 @@ class BatchEngine:
 
         stamp = time.strftime("%Y%m%d_%H%M")
         char_tag = _safe_slug("-".join(args_obj.get("chars") or ["batch"]), max_len=24)
-        theme_tag = _safe_slug("-".join(args_obj.get("themes") or ["mix"]), max_len=20)
+        if str(args_obj.get("theme_mode") or "").lower() == "blocks":
+            theme_tag = "blocks"
+        else:
+            theme_tag = _safe_slug("-".join(args_obj.get("themes") or ["mix"]), max_len=20)
         batch_name = f"{stamp}_{char_tag}_{theme_tag}"
         batch_dir = output_root / batch_name
         suffix_idx = 2
