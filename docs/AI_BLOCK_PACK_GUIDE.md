@@ -72,7 +72,7 @@ lowres, worst quality, low quality, bad quality, bad anatomy, bad hands, extra d
    - Use explicit `conflicts: [...]` only for pair-specific exceptions not covered by axes.
 5. **Extract LoRA Syntax (NEVER Leave A1111 `<lora:...>` in `pos`!)**:
    - > **⚠️ Hard Anti-Pollution Rule**: **NEVER leave A1111/WebUI-style `<lora:xxx:0.8>` syntax inside `pos`!** ComfyUI's `CLIPTextEncode` does not parse `<lora:...>` — leaving it in `pos` fails to load the LoRA and pollutes CLIP tokens.
-   - Whenever a raw prompt contains `<lora:my_style:0.75>` or specifies a `.safetensors` LoRA dependency, strip it completely from `pos` and place it into `"lora": "my_style.safetensors"` and `"lora_str": 0.75` (omit or leave `""` if no LoRA is needed).
+   - Whenever a raw prompt contains `<lora:my_style:0.75>` or specifies a `.safetensors` LoRA dependency, strip it completely from `pos` and place it into `"lora": "my_style.safetensors"` and `"lora_str": 0.75` (`0.0 ~ 2.0` for standard LoRAs, `-2.0 ~ 2.0` for bipolar `slider` LoRAs; omit or leave `""` if no LoRA is needed).
 6. **Fill `neg_off` & Keep `neg` Minimal**:
    - Check Dimension 7 (plus any extra tags in the user's `[Optional: Custom Extra base_negative Reference]` section) for `neg_off`. Leave `neg` empty (`""`) unless suppressing a direct opposite (e.g., `neg: "from below"` on a high-angle shot). Never copy the full `base_negative` into blocks.
 7. **Prefix IDs & Self-Audit**:

@@ -112,11 +112,23 @@ def plan_jobs(
     quality_prefix = str(presets_raw.get("quality_prefix") or "masterpiece, best quality, highres").strip()
     base_negative = str(presets_raw.get("base_negative") or "lowres, worst quality, bad anatomy, bad hands").strip()
 
+    theme_mode = str(args_obj.get("theme_mode") or "pick").strip().lower()
+
+    # ---- One-Click Hires Fix Refine Mode ----
+    if theme_mode == "refine":
+        rjob = args_obj.get("refine_job")
+        if not isinstance(rjob, dict) or not str(rjob.get("prompt") or "").strip():
+            raise ValueError("一键精修作业缺少有效的正向提示词")
+        job_copy = dict(rjob)
+        job_copy.setdefault("index", 1)
+        job_copy.setdefault("theme", "refine")
+        job_copy.setdefault("skip_hires", False)
+        return [job_copy], warnings
+
     char_keys = [c for c in (args_obj.get("chars") or []) if c in chars_map]
     if not char_keys:
         raise ValueError("未找到有效角色预设，请检查角色选择或 presets.json")
 
-    theme_mode = str(args_obj.get("theme_mode") or "pick").strip().lower()
     req_themes = list(args_obj.get("themes") or [])
     sfw_only = bool(args_obj.get("sfw", False))
     body_override = str(args_obj.get("body") or "").strip()
@@ -156,6 +168,14 @@ def plan_jobs(
         extra_neg = str(bcfg.get("extra_neg") or "").strip()
         safety_base = bool(bcfg.get("safety_base", True))
         allow_conflicts = bool(bcfg.get("allow_conflicts", False))
+        raw_ov = bcfg.get("lora_overrides") or {}
+        lora_overrides: dict[str, float] = {}
+        if isinstance(raw_ov, dict):
+            for k, v in raw_ov.items():
+                try:
+                    lora_overrides[str(k).strip()] = max(-2.0, min(2.0, float(v)))
+                except (TypeError, ValueError):
+                    pass
 
         if not selected_ids and not random_slots and not extra_pos:
             raise ValueError("积木模式下请至少点选 1 块积木、开启 1 个「每张随机」槽位，或填写自由补充正向词")
@@ -175,7 +195,7 @@ def plan_jobs(
         cap_scaled = 0
         locked_objs = [block_map[bid] for bid in selected_ids if bid in block_map]
         for ck in char_keys:
-            chk = resolve_block_lora_slots(chars_map[ck] or {}, locked_objs)
+            chk = resolve_block_lora_slots(chars_map[ck] or {}, locked_objs, lora_overrides=lora_overrides)
             if chk["errors"]:
                 raise ValueError(chk["errors"][0])
 
@@ -198,6 +218,7 @@ def plan_jobs(
                 safety_base=safety_base,
                 drops=drops,
                 sfw_only=sfw_only,
+                lora_overrides=lora_overrides,
             )
             if compiled["lora_errors"]:
                 raise ValueError(compiled["lora_errors"][0])
@@ -630,12 +651,18 @@ class BatchEngine:
                 raise RuntimeError("未检测到可用底模（Checkpoint），请确认 ComfyUI 已加载模型并在「设置」中选择默认底模")
 
         stamp = time.strftime("%Y%m%d_%H%M")
-        char_tag = _safe_slug("-".join(args_obj.get("chars") or ["batch"]), max_len=24)
-        if str(args_obj.get("theme_mode") or "").lower() == "blocks":
-            theme_tag = "blocks"
+        mode_low = str(args_obj.get("theme_mode") or "").lower()
+        if mode_low == "refine":
+            rjob = args_obj.get("refine_job") or {}
+            ref_slug = _safe_slug(str(rjob.get("prefix") or "refine"), max_len=28)
+            batch_name = f"{stamp}_refine_{ref_slug}"
         else:
-            theme_tag = _safe_slug("-".join(args_obj.get("themes") or ["mix"]), max_len=20)
-        batch_name = f"{stamp}_{char_tag}_{theme_tag}"
+            char_tag = _safe_slug("-".join(args_obj.get("chars") or ["batch"]), max_len=24)
+            if mode_low == "blocks":
+                theme_tag = "blocks"
+            else:
+                theme_tag = _safe_slug("-".join(args_obj.get("themes") or ["mix"]), max_len=20)
+            batch_name = f"{stamp}_{char_tag}_{theme_tag}"
         batch_dir = output_root / batch_name
         suffix_idx = 2
         while batch_dir.exists():

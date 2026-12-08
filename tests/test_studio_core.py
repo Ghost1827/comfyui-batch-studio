@@ -1,9 +1,10 @@
-"""Unit & HTTP integration tests for ComfyUI Batch Studio v1.2.0."""
+"""Unit & HTTP integration tests for ComfyUI Batch Studio v1.3.0."""
 
 from __future__ import annotations
 
 import json
 import random
+import struct
 import sys
 import tempfile
 import threading
@@ -11,6 +12,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -599,6 +601,143 @@ class TestStudioCore(unittest.TestCase):
             self.assertEqual(len(jobs[0]["slots"]), 2)
             self.assertEqual(jobs[0]["slots"][0]["name"], "hero.safetensors")
             self.assertEqual(jobs[0]["slots"][1]["name"], "watercolor_il.safetensors")
+
+    def test_bipolar_slider_lora_overrides_and_abs_cap(self) -> None:
+        # 1. Validator accepts negative lora_str on slider LoRAs, rejects on normal LoRAs
+        good_pack = {
+            "schema_version": 1,
+            "pack_id": "slider_test_pack",
+            "name": "Slider Test Pack",
+            "blocks": [
+                {
+                    "id": "sl_bipolar",
+                    "slot": "lighting",
+                    "label": "细节滑块",
+                    "pos": "detailed shading",
+                    "lora": "detail_slider_il.safetensors",
+                    "lora_str": -0.8,
+                }
+            ],
+        }
+        res_ok = validate_block_pack(good_pack)
+        self.assertTrue(res_ok["ok"], res_ok["errors"])
+
+        bad_pack = {
+            "schema_version": 1,
+            "pack_id": "bad_neg_pack",
+            "name": "Bad Neg Pack",
+            "blocks": [
+                {
+                    "id": "sl_bad_neg",
+                    "slot": "style",
+                    "label": "普通负权",
+                    "pos": "watercolor",
+                    "lora": "normal_style.safetensors",
+                    "lora_str": -0.5,
+                }
+            ],
+        }
+        res_bad = validate_block_pack(bad_pack)
+        self.assertFalse(res_bad["ok"])
+
+        # 2. Live lora_overrides + abs() <= 2.2 cap preserves char Slot 1 and negative slider sign
+        ch = {"key": "hero", "cn": "测试角色", "lora": "hero_char.safetensors", "str": 0.95}
+        b_slider = {
+            "id": "sl_bipolar",
+            "slot": "lighting",
+            "label": "细节滑块",
+            "pos": "detailed shading",
+            "lora": "detail_slider_il.safetensors",
+            "lora_str": 0.5,
+        }
+        b_style = {
+            "id": "sl_style",
+            "slot": "style",
+            "label": "油画",
+            "pos": "oil painting",
+            "lora": "oil_style.safetensors",
+            "lora_str": 0.6,
+        }
+        info = resolve_block_lora_slots(
+            ch,
+            [b_slider, b_style],
+            lora_overrides={"sl_bipolar": -1.5, "sl_style": 0.8},
+        )
+        self.assertTrue(info["scaled"])
+        self.assertEqual(info["slots"][0]["str"], 0.95)  # char preserved
+        by_name = {s["name"]: s for s in info["slots"]}
+        self.assertTrue(by_name["detail_slider_il.safetensors"]["is_slider"])
+        self.assertLess(by_name["detail_slider_il.safetensors"]["str"], 0.0)  # negative sign preserved!
+        self.assertLessEqual(info["total_str"], 2.201)
+
+    def test_http_one_click_refine_from_png_metadata(self) -> None:
+        def _make_png_with_prompt(wf_dict: dict) -> bytes:
+            def _chunk(ctype: bytes, data: bytes) -> bytes:
+                crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+                return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+            sig = b"\x89PNG\r\n\x1a\n"
+            ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+            idat = zlib.compress(b"\x00\x00\x00\x00")
+            text_payload = b"prompt\x00" + json.dumps(wf_dict).encode("utf-8")
+            return sig + _chunk(b"IHDR", ihdr) + _chunk(b"tEXt", text_payload) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
+
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            out_dir = tdp / "out"
+            batch_dir = out_dir / "20261208_demo_batch"
+            batch_dir.mkdir(parents=True, exist_ok=True)
+            sample_wf = {
+                "3": {"inputs": {"seed": 987654321, "steps": 28, "cfg": 5.2, "sampler_name": "dpmpp_2m", "scheduler": "karras"}},
+                "5": {"inputs": {"width": 832, "height": 1216}},
+                "6": {"inputs": {"text": "masterpiece, 1girl, silver hair, sunset rooftop"}},
+                "7": {"inputs": {"text": "lowres, worst quality"}},
+                "20": {"inputs": {"lora_name": "hero_char.safetensors", "strength_model": 0.9}},
+                "22": {"inputs": {"lora_name": "detail_slider_il.safetensors", "strength_model": -0.6}},
+            }
+            img_path = batch_dir / "hero_001_00001_.png"
+            img_path.write_bytes(_make_png_with_prompt(sample_wf))
+
+            srv, port, _ctx = create_app_server(host="127.0.0.1", port=18320, strict_port=False, data_root=tdp / "data")
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            base = f"http://127.0.0.1:{port}"
+            try:
+                def _post(path: str, payload: dict) -> dict:
+                    req = urllib.request.Request(
+                        f"{base}{path}",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as r:
+                        return json.loads(r.read().decode("utf-8"))
+
+                _post("/api/config", {"output_dir": str(out_dir), "archive_dir": str(out_dir)})
+                res = _post(
+                    "/api/refine",
+                    {"root": "out", "rel": "20261208_demo_batch/hero_001_00001_.png", "hires_denoise": 0.42, "dry_run": True},
+                )
+                self.assertTrue(res["ok"])
+
+                st = {}
+                for _ in range(40):
+                    with urllib.request.urlopen(f"{base}/api/run/state", timeout=5) as r:
+                        st = json.loads(r.read().decode("utf-8"))
+                    if not st.get("running"):
+                        break
+                    time.sleep(0.1)
+                self.assertEqual(st.get("exit_code"), 0, st)
+                jobs = st.get("dry_jobs") or []
+                self.assertEqual(len(jobs), 1)
+                self.assertEqual(jobs[0]["seed"], 987654321)
+                self.assertFalse(jobs[0]["skip_hires"])
+                self.assertAlmostEqual(jobs[0]["hires_denoise"], 0.42, places=2)
+                self.assertEqual(len(jobs[0]["slots"]), 2)
+                self.assertEqual(jobs[0]["slots"][1]["str"], -0.6)
+            finally:
+                srv.shutdown()
+                srv.server_close()
 
 
 if __name__ == "__main__":

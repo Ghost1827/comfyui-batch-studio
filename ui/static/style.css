@@ -2580,3 +2580,100 @@ input[type='range'] {
   font-size: 0.73rem;
   color: var(--text-3);
 }
+
+/* ---------- Live Block LoRA / Bipolar Slider Controls (v1.3.0) ---------- */
+.block-lora-sliders {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.block-lora-sliders-head {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-2);
+  margin-bottom: 8px;
+}
+
+.block-lora-sliders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.block-lora-slider-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.block-lora-slider-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.block-lora-slider-label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.block-lora-slider-tag {
+  font-size: 0.68rem;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-hover);
+}
+
+.block-lora-slider-file {
+  font-size: 0.72rem;
+  color: var(--text-3);
+  word-break: break-all;
+}
+
+.block-lora-slider-ctrl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 220px;
+  max-width: 360px;
+}
+
+.block-lora-range {
+  flex: 1 1 auto;
+  min-width: 110px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.block-lora-slider-bound {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--text-3);
+}
+
+.block-lora-slider-val {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  min-width: 44px;
+  text-align: right;
+  color: var(--accent-hover);
+}
+
+.block-lora-reset {
+  padding: 2px 6px;
+  font-size: 0.82rem;
+}

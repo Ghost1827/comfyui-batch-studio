@@ -164,7 +164,8 @@
         <div id="blockBuilderBody" class="block-builder" hidden>
           <div class="block-toolbar">
             <div class="block-toolbar-left">
-              <button type="button" class="btn-secondary compact-btn" id="btnBlockInspire" title="按防冲突规则随机搭一套和谐组合">🎲 一键灵感搭配</button>
+              <button type="button" class="btn-secondary compact-btn" id="btnBlockBlindbox" title="将各槽位一键设为「每张随机」，连出多张自动防重样；想固定哪项只需再点选对应积木">🎰 一键每张盲盒</button>
+              <button type="button" class="btn-secondary compact-btn" id="btnBlockInspire" title="先随机抽一套具体组合方便预览与微调（按这套固定出图）">🎲 一键灵感搭配</button>
               <button type="button" class="text-btn" id="btnBlockClear">清空积木</button>
               <button type="button" class="text-btn" id="btnOpenPackMgr">📦 积木包管理</button>
               <button type="button" class="text-btn" id="btnOpenAddBlock">+ 自定义积木</button>
@@ -221,6 +222,7 @@
                 <span class="block-preview-tag lora">LoRA</span>
                 <div class="block-preview-loras" id="blockPreviewLoras">—</div>
               </div>
+              <div class="block-lora-sliders" id="blockLoraSliders" hidden></div>
               <div class="block-preview-removed" id="blockPreviewRemoved" hidden></div>
               <div class="block-preview-warns" id="blockPreviewWarns" hidden></div>
             </div>
@@ -583,6 +585,7 @@
           <button type="button" class="text-btn" id="btnCloseLightbox">关闭</button>
         </div>
         <div class="lb-actions">
+          <button type="button" class="btn-primary compact-btn" id="btnConLbRefine" title="用完全相同的 Seed、提示词与 LoRA 重跑一遍完整 Hires Fix 高清精修">✨ 一键精修</button>
           <button type="button" class="btn-secondary compact-btn" id="btnConLbFav">☆ 收藏</button>
           <a class="btn-secondary compact-btn" id="btnConLbDownload" download>保存原图</a>
           <button type="button" class="btn-danger compact-btn" id="btnConLbTrash">删进回收站</button>
@@ -822,8 +825,8 @@
             </select>
           </div>
           <div class="setup-row">
-            <label class="setup-label" for="cbLoraStrInput">LoRA 权重（0.0 ~ 2.0）</label>
-            <input type="number" class="text-input" id="cbLoraStrInput" min="0" max="2" step="0.05" value="0.6" />
+            <label class="setup-label" for="cbLoraStrInput">LoRA 权重（常规 0.0~2.0，滑块支持 -2.0~2.0）</label>
+            <input type="number" class="text-input" id="cbLoraStrInput" min="-2" max="2" step="0.05" value="0.6" />
           </div>
         </div>
         <div class="setup-grid-2">

@@ -75,12 +75,13 @@
 | `unique_tags` | No | `string[]` | **Exclusive Resource Tags** (e.g., `res:both_hands`): any two blocks sharing the **same** unique tag conflict automatically |
 | `conflicts` | No | `string[]` | **Explicit Block ID Conflicts**: automatically symmetric (`A` listing `B` also blocks `B` against `A`). Must not include self ID |
 | `lora` | No | `string` | **Optional bound LoRA filename** (e.g., `"watercolor_style_il.safetensors"`, default `""`; 100% backward-compatible if omitted). **NEVER** leave A1111 `<lora:xxx:0.8>` syntax inside `pos` |
-| `lora_str` | No | `number` | **Bound LoRA weight** (`0.0 ~ 2.0`, defaults to `0.6` when `lora` is non-empty) |
+| `lora_str` | No | `number` | **Bound LoRA weight** (`0.0 ~ 2.0` for standard LoRAs; `-2.0 ~ 2.0` when `lora` filename contains `slider`; defaults to `0.6` when `lora` is non-empty) |
 
-### Automatic LoRA Mounting & Anti-Overfit Guardrails (v1.2.0+)
+### Automatic LoRA Mounting, Bipolar Sliders & Anti-Overfit Guardrails (v1.2.0 / v1.3.0+)
 
-- **Character Slot 1 Guarantee + 3-Slot Hard Cap**: Character LoRA always reserves Slot 1; selected LoRA blocks mount into remaining slots up to a hard limit of **3 total LoRAs** (UI blocks overflow clicks and `🎲 Random` slot rolling automatically skips LoRA blocks that would exceed 3 slots).
-- **Total Weight `<= 2.2` Attenuation (Character Priority)**: When total LoRA weight exceeds `2.2`, the engine preserves the character LoRA weight first and scales block LoRAs proportionally to prevent over-baking.
+- **Character Slot 1 Guarantee + 3-Slot Hard Cap**: Character LoRA always reserves Slot 1; selected LoRA blocks mount into remaining slots up to a hard limit of **3 total LoRAs** (UI blocks overflow clicks, and both per-slot `🎲 Random` and one-click `🎰 Blindbox` rolling automatically skip LoRA blocks that would exceed 3 slots).
+- **Total Weight `<= 2.2` Attenuation (`abs()` Sum + Character Priority)**: When the sum of `abs(str)` across mounted LoRAs exceeds `2.2`, the engine preserves the character LoRA weight first and scales block LoRAs proportionally to prevent over-baking while preserving the sign of bipolar sliders.
+- **Live Weight & Bipolar Slider Controls (v1.3.0+)**: Selecting any LoRA-bound block opens live tuning sliders right inside the preview panel (`0.0 ~ 1.5` standard, `-2.0 ~ +2.0` auto-detected for filenames containing `slider`, with per-block `↺` reset).
 - **Missing-File & Syntax Validation**: Live preview and `/api/blocks/validate` verify whether each `lora` exists in ComfyUI and flag any A1111 `<lora:...>` syntax accidentally left inside `pos`.
 
 ---

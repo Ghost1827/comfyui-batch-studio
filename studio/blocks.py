@@ -202,9 +202,11 @@ def resolve_block_lora_slots(
     available_loras: list[str] | set[str] | None = None,
     max_slots: int = MAX_LORA_SLOTS,
     total_cap: float = LORA_TOTAL_CAP,
+    lora_overrides: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Assemble final LoRA slots (char guaranteed Slot 1, <=3 slots, <=2.2 cap prioritizing char, ban_action & missing checks)."""
+    """Assemble final LoRA slots (char guaranteed Slot 1, <=3 slots, <=2.2 abs-cap prioritizing char, bipolar sliders, ban_action & missing checks)."""
     lookup = _build_lora_lookup(available_loras)
+    overrides = lora_overrides or {}
     slots: list[dict[str, Any]] = []
     seen_norm: dict[str, int] = {}
     warnings: list[str] = []
@@ -228,6 +230,7 @@ def resolve_block_lora_slots(
                 "source": str(ch.get("cn") or ch.get("key") or "角色"),
                 "missing": missing,
                 "scaled": False,
+                "is_slider": False,
             }
         )
         if missing:
@@ -240,8 +243,18 @@ def resolve_block_lora_slots(
 
     for blk in ordered:
         b_lora = str(blk.get("lora") or "").strip()
-        b_str = float(blk.get("lora_str") if blk.get("lora_str") is not None else (DEFAULT_BLOCK_LORA_STR if b_lora else 0.0))
-        if not b_lora or b_str <= 0:
+        if not b_lora:
+            continue
+        bid = str(blk.get("id") or "")
+        is_slider = "slider" in b_lora.lower()
+        if bid in overrides:
+            try:
+                b_str = max(-2.0, min(2.0, float(overrides[bid])))
+            except (TypeError, ValueError):
+                b_str = float(blk.get("lora_str") if blk.get("lora_str") is not None else DEFAULT_BLOCK_LORA_STR)
+        else:
+            b_str = float(blk.get("lora_str") if blk.get("lora_str") is not None else DEFAULT_BLOCK_LORA_STR)
+        if b_str == 0 or (b_str < 0 and not is_slider):
             continue
 
         ban_hit = is_block_banned_for_char(blk, ch)
@@ -255,7 +268,7 @@ def resolve_block_lora_slots(
         norm = b_lora.replace("/", "\\").lower()
         if norm in seen_norm:
             exist_idx = seen_norm[norm]
-            if exist_idx > 0 and b_str > slots[exist_idx]["str"]:
+            if exist_idx > 0 and abs(b_str) > abs(slots[exist_idx]["str"]):
                 slots[exist_idx]["str"] = round(b_str, 3)
                 slots[exist_idx]["orig_str"] = round(b_str, 3)
             continue
@@ -279,19 +292,20 @@ def resolve_block_lora_slots(
                 "source": str(blk.get("label") or blk["id"]),
                 "missing": missing,
                 "scaled": False,
+                "is_slider": is_slider,
             }
         )
         if missing:
             warnings.append(f"积木「{blk.get('label') or blk['id']}」绑定的 LoRA 文件在 ComfyUI 中未找到：{b_lora}")
 
-    raw_total = round(sum(float(s["str"]) for s in slots), 3)
+    raw_total = round(sum(abs(float(s["str"])) for s in slots), 3)
     scaled = False
     if raw_total > total_cap and slots:
         scaled = True
         char_slots = [s for s in slots if s["role"] == "char"]
         blk_slots = [s for s in slots if s["role"] != "char"]
-        char_sum = sum(float(s["str"]) for s in char_slots)
-        blk_sum = sum(float(s["str"]) for s in blk_slots)
+        char_sum = sum(abs(float(s["str"])) for s in char_slots)
+        blk_sum = sum(abs(float(s["str"])) for s in blk_slots)
         if char_slots and blk_slots and char_sum < total_cap and blk_sum > 0:
             budget = max(0.0, total_cap - char_sum)
             ratio = budget / blk_sum
@@ -299,7 +313,7 @@ def resolve_block_lora_slots(
                 s["str"] = round(float(s["str"]) * ratio, 3)
                 s["scaled"] = True
             warnings.append(
-                f"LoRA 总权重 {raw_total:g} 超过上限 {total_cap:g}，已优先保住角色 LoRA 权重（{char_sum:g}）并按比例衰减积木 LoRA 至合计 {round(sum(s['str'] for s in slots), 3):g}。"
+                f"LoRA 总权重 {raw_total:g} 超过上限 {total_cap:g}，已优先保住角色 LoRA 权重（{char_sum:g}）并按比例衰减积木 LoRA 至合计 {round(sum(abs(s['str']) for s in slots), 3):g}。"
             )
         else:
             ratio = total_cap / raw_total
@@ -307,10 +321,10 @@ def resolve_block_lora_slots(
                 s["str"] = round(float(s["str"]) * ratio, 3)
                 s["scaled"] = True
             warnings.append(
-                f"LoRA 总权重 {raw_total:g} 超过上限 {total_cap:g}，已按比例衰减至 {round(sum(s['str'] for s in slots), 3):g} 防止过拟合。"
+                f"LoRA 总权重 {raw_total:g} 超过上限 {total_cap:g}，已按比例衰减至 {round(sum(abs(s['str']) for s in slots), 3):g} 防止过拟合。"
             )
 
-    final_total = round(sum(float(s["str"]) for s in slots), 3)
+    final_total = round(sum(abs(float(s["str"])) for s in slots), 3)
     return {
         "slots": slots,
         "total_str": final_total,
@@ -449,7 +463,7 @@ def roll_compatible_blocks(
             seen.add(bid)
             bl = str(block_map[bid].get("lora") or "").strip()
             bs = float(block_map[bid].get("lora_str") or 0.0)
-            if bl and bs > 0:
+            if bl and abs(bs) > 0:
                 used_loras.add(bl.replace("/", "\\").lower())
 
     slot_set = {s for s in random_slots if s in SLOT_MAP}
@@ -475,7 +489,7 @@ def roll_compatible_blocks(
                 continue
             cl = str(cand.get("lora") or "").strip()
             cs = float(cand.get("lora_str") or 0.0)
-            if cl and cs > 0:
+            if cl and abs(cs) > 0:
                 cl_norm = cl.replace("/", "\\").lower()
                 if cl_norm not in used_loras and len(used_loras) >= max_lora_slots:
                     continue
@@ -488,7 +502,7 @@ def roll_compatible_blocks(
             rolled_map[slot_key] = pick["id"]
             pl = str(pick.get("lora") or "").strip()
             ps = float(pick.get("lora_str") or 0.0)
-            if pl and ps > 0:
+            if pl and abs(ps) > 0:
                 used_loras.add(pl.replace("/", "\\").lower())
 
     chosen.sort(key=lambda bid: (SLOT_MAP.get(block_map[bid].get("slot", ""), {}).get("order", 99), bid))
@@ -507,6 +521,7 @@ def compile_block_prompt(
     drops: list[str] | None = None,
     sfw_only: bool = False,
     available_loras: list[str] | set[str] | None = None,
+    lora_overrides: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Compile final positive, negative & LoRA slots for Block Mode with outfit replacement and neg_off."""
     quality_prefix = str(presets_raw.get("quality_prefix") or "masterpiece, best quality, highres").strip()
@@ -560,7 +575,12 @@ def compile_block_prompt(
     negative, removed_neg = _clean_tag_list(neg_parts, drops=neg_drops)
     _, removed_by_neg_off = _clean_tag_list([base_negative] if safety_base else [], drops=neg_off_tokens)
 
-    lora_info = resolve_block_lora_slots(char_obj, ordered, available_loras=available_loras)
+    lora_info = resolve_block_lora_slots(
+        char_obj,
+        ordered,
+        available_loras=available_loras,
+        lora_overrides=lora_overrides,
+    )
 
     warnings: list[str] = []
     if not safety_base:
@@ -623,8 +643,13 @@ def _normalize_block(raw: Any, pack_id: str, idx: int) -> tuple[dict[str, Any] |
         except (TypeError, ValueError):
             errors.append(f"blocks[{idx}] ({bid}).lora_str 必须是数字")
             lora_str = DEFAULT_BLOCK_LORA_STR
-        if not (0.0 <= lora_str <= 2.0):
-            errors.append(f"blocks[{idx}] ({bid}).lora_str 必须在 0.0 ~ 2.0 之间")
+        is_slider_lora = "slider" in lora.lower()
+        lo_min = -2.0 if is_slider_lora else 0.0
+        if not (lo_min <= lora_str <= 2.0):
+            errors.append(
+                f"blocks[{idx}] ({bid}).lora_str 必须在 {lo_min:g} ~ 2.0 之间"
+                + ("（双极滑块 LoRA 支持负值）" if is_slider_lora else "")
+            )
 
     def _str_list(val: Any, field: str) -> list[str]:
         if val is None or val == "":

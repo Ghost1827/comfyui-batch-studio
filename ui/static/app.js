@@ -1165,8 +1165,16 @@
       if (state.lbIndex !== idx) return;
       const p = data.parsed || {};
       if (!data.has_prompt) {
+        if ($('btnConLbRefine')) {
+          $('btnConLbRefine').disabled = true;
+          $('btnConLbRefine').textContent = '✨ 一键精修';
+        }
         $('lightboxMetaBody').innerHTML = '<div class="field-hint">该图片不含 ComfyUI 内嵌工作流元数据。</div>';
         return;
+      }
+      if ($('btnConLbRefine')) {
+        $('btnConLbRefine').disabled = false;
+        $('btnConLbRefine').textContent = p.hires ? '✨ 重新精修' : '✨ 一键精修';
       }
       const loras = (p.loras || []).map((l) => `${l.name} (${l.strength})`).join('\n') || '无';
       $('lightboxMetaBody').innerHTML = `
@@ -1220,6 +1228,28 @@
       toast(next ? '已收藏（与电脑图库互通）' : '已取消收藏', 'ok');
     } catch (err) {
       toast(`收藏失败：${err.message}`, 'error');
+    }
+  }
+
+  async function refineConLbCurrent() {
+    const it = state.previewItems[state.lbIndex];
+    if (!it) return;
+    const rel = `${it.batch}/${it.file}`;
+    const btn = $('btnConLbRefine');
+    if (btn) btn.disabled = true;
+    try {
+      await api('/api/refine', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ root: 'out', rel, hires_denoise: 0.45 }),
+      });
+      $('lightbox').hidden = true;
+      state.lbIndex = -1;
+      toast(`已启动一键精修（同 Seed + Hires Fix）：${it.file}`, 'ok');
+    } catch (err) {
+      toast(`一键精修启动失败：${err.message}`, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -1862,6 +1892,7 @@
     $('lightboxBackdrop').onclick = () => { $('lightbox').hidden = true; state.lbIndex = -1; };
     $('btnConLbPrev').onclick = () => openLightboxByIndex(state.lbIndex - 1);
     $('btnConLbNext').onclick = () => openLightboxByIndex(state.lbIndex + 1);
+    if ($('btnConLbRefine')) $('btnConLbRefine').onclick = refineConLbCurrent;
     $('btnConLbFav').onclick = toggleConLbFav;
     $('btnConLbTrash').onclick = trashConLbCurrent;
     document.addEventListener('keydown', (e) => {

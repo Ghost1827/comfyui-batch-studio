@@ -34,6 +34,7 @@
     availableLoras: [],
     selected: [],
     randomSlots: [],
+    loraOverrides: {},
     extraPos: '',
     extraNeg: '',
     safetyBase: true,
@@ -364,6 +365,7 @@
         </div>`;
       })
       .join('');
+    renderLoraSliders();
   }
 
   /* ---------- Block Click & Slot Random ---------- */
@@ -432,6 +434,22 @@
     window.StudioAppBridge?.onBlocksChanged?.();
   }
 
+  function enableBlindboxMode() {
+    const targetSlots = ['framing', 'pose', 'outfit', 'scene', 'lighting', 'expression', 'props'];
+    const blocks = bState.catalog.blocks || [];
+    const activeSlots = targetSlots.filter((sk) => blocks.some((b) => b.slot === sk));
+    if (!activeSlots.length) {
+      notify('当前没有可用的积木槽位，请先在积木包管理中启用词包', 'warn');
+      return;
+    }
+    bState.selected = [];
+    bState.randomSlots = activeSlots;
+    renderSlots();
+    schedulePreview();
+    window.StudioAppBridge?.onBlocksChanged?.();
+    notify(`已开启「每张盲盒」模式（${activeSlots.length} 槽每张自动防重样重抽，想固定某项直接点选即可）`, 'ok');
+  }
+
   function rollInspirationCombo() {
     const rollOrder = ['framing', 'scene', 'pose', 'lighting', 'expression', 'style', 'props'];
     const picked = [];
@@ -470,6 +488,7 @@
   function clearBlocks() {
     bState.selected = [];
     bState.randomSlots = [];
+    bState.loraOverrides = {};
     bState.extraPos = '';
     bState.extraNeg = '';
     if ($('inputBlockExtraPos')) $('inputBlockExtraPos').value = '';
@@ -483,6 +502,58 @@
   function schedulePreview() {
     if (bState.previewTimer) clearTimeout(bState.previewTimer);
     bState.previewTimer = setTimeout(fetchPreview, 90);
+  }
+
+  function getEffectiveLoraStr(blk) {
+    if (!blk || !blk.lora) return 0;
+    if (Object.prototype.hasOwnProperty.call(bState.loraOverrides, blk.id)) {
+      const v = Number(bState.loraOverrides[blk.id]);
+      if (Number.isFinite(v)) return v;
+    }
+    return Number(blk.lora_str || 0);
+  }
+
+  function renderLoraSliders() {
+    const wrap = $('blockLoraSliders');
+    if (!wrap) return;
+    const loraBlocks = bState.selected
+      .map((id) => bState.blockMap.get(id))
+      .filter((b) => b && b.lora);
+    if (!loraBlocks.length) {
+      wrap.hidden = true;
+      wrap.innerHTML = '';
+      return;
+    }
+    wrap.hidden = false;
+    wrap.innerHTML = `
+      <div class="block-lora-sliders-head">⚡ 已选积木 LoRA / 滑块权重实时调节</div>
+      <div class="block-lora-sliders-list">
+        ${loraBlocks.map((b) => {
+          const isSlider = /slider/i.test(String(b.lora || ''));
+          const min = isSlider ? -2.0 : 0.0;
+          const max = isSlider ? 2.0 : 1.5;
+          const defVal = Number(b.lora_str || 0);
+          const curVal = getEffectiveLoraStr(b);
+          const valStr = (curVal > 0 && isSlider ? '+' : '') + curVal.toFixed(2);
+          const isModified = Math.abs(curVal - defVal) > 0.001;
+          return `<div class="block-lora-slider-row" data-slider-blk="${escHtml(b.id)}">
+            <div class="block-lora-slider-meta">
+              <span class="block-lora-slider-label">${escHtml(b.label)}</span>
+              ${isSlider ? '<span class="block-lora-slider-tag">双极滑块</span>' : ''}
+              <code class="block-lora-slider-file">${escHtml(b.lora)}</code>
+            </div>
+            <div class="block-lora-slider-ctrl">
+              <span class="block-lora-slider-bound">${min.toFixed(1)}</span>
+              <input type="range" class="block-lora-range" data-lora-range="${escHtml(b.id)}"
+                min="${min}" max="${max}" step="0.05" value="${curVal.toFixed(2)}" />
+              <span class="block-lora-slider-bound">${isSlider ? '+' : ''}${max.toFixed(1)}</span>
+              <strong class="block-lora-slider-val" data-lora-val="${escHtml(b.id)}">${escHtml(valStr)}</strong>
+              <button type="button" class="text-btn block-lora-reset" data-lora-reset="${escHtml(b.id)}"
+                title="恢复默认权重 (${defVal.toFixed(2)})"${isModified ? '' : ' style="opacity:0.45"'}>↺</button>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>`;
   }
 
   function renderLoraPreview(res) {
@@ -541,6 +612,7 @@
       posEl.textContent = '点选上方积木、开启单槽「🎲 每张随机」，或点击「🎲 一键灵感搭配」开始拼装...';
       negEl.textContent = '—';
       if (loraEl) loraEl.textContent = '—';
+      renderLoraSliders();
       if (rmEl) rmEl.hidden = true;
       if (warnEl) warnEl.hidden = true;
       if (outfitBadge) outfitBadge.hidden = true;
@@ -561,6 +633,7 @@
           extra_neg: bState.extraNeg,
           safety_base: bState.safetyBase,
           allow_conflicts: bState.allowConflicts,
+          lora_overrides: bState.loraOverrides,
           drop: ctx.drop || '',
           sfw: Boolean(ctx.sfw),
           body: ctx.body || '',
@@ -801,7 +874,7 @@
     }
     const selObjs = bState.selected.map((id) => bState.blockMap.get(id)).filter(Boolean);
     const labels = selObjs.map((b) => b.label || b.id);
-    const loraObjs = selObjs.filter((b) => b.lora && Number(b.lora_str || 0) > 0);
+    const loraObjs = selObjs.filter((b) => b.lora && Math.abs(getEffectiveLoraStr(b)) > 0);
     const stamp = String(Date.now()).slice(-4);
     $('stKeyInput').value = `custom_blk_${stamp}`;
     $('stCnInput').value = labels.slice(0, 3).join(' · ') || '我的积木主题';
@@ -809,7 +882,7 @@
     const hasOutfit = selObjs.some((b) => b.slot === 'outfit');
     const notes = [];
     if (hasOutfit) notes.push('含服装积木（自动标记 replace_outfit=true 防混穿）');
-    if (loraObjs.length) notes.push(`将保留 ${Math.min(2, loraObjs.length)} 个积木 LoRA（${loraObjs.slice(0, 2).map((b) => `${b.lora}@${b.lora_str}`).join(' + ')}）`);
+    if (loraObjs.length) notes.push(`将保留 ${Math.min(2, loraObjs.length)} 个积木 LoRA（${loraObjs.slice(0, 2).map((b) => `${b.lora}@${getEffectiveLoraStr(b)}`).join(' + ')}）`);
     $('stSummaryHint').textContent = notes.length
       ? `提示：${notes.join('；')}。`
       : '提示：保存后将写入 presets.json，立即出现在「自选主题 → 自定义」中。';
@@ -840,9 +913,10 @@
         }
         if (blk.neg) negParts.push(blk.neg);
         for (const no of blk.neg_off || []) negOff.push(no);
-        if (blk.lora && Number(blk.lora_str || 0) > 0) {
+        const effStr = getEffectiveLoraStr(blk);
+        if (blk.lora && Math.abs(effStr) > 0) {
           if (!blockLoras.some((x) => normLora(x.name) === normLora(blk.lora))) {
-            blockLoras.push({ name: blk.lora, str: Number(blk.lora_str) });
+            blockLoras.push({ name: blk.lora, str: effStr });
           }
         }
       }
@@ -922,8 +996,35 @@
       if (chip) toggleBlock(chip.dataset.blkId);
     });
 
+    $('btnBlockBlindbox')?.addEventListener('click', enableBlindboxMode);
     $('btnBlockInspire')?.addEventListener('click', rollInspirationCombo);
     $('btnBlockClear')?.addEventListener('click', clearBlocks);
+
+    $('blockLoraSliders')?.addEventListener('input', (e) => {
+      const range = e.target.closest('[data-lora-range]');
+      if (!range) return;
+      const bid = range.dataset.loraRange;
+      const blk = bState.blockMap.get(bid);
+      if (!blk) return;
+      const val = Number(range.value);
+      if (!Number.isFinite(val)) return;
+      bState.loraOverrides[bid] = Number(val.toFixed(2));
+      const isSlider = /slider/i.test(String(blk.lora || ''));
+      const valEl = $('blockLoraSliders')?.querySelector(`[data-lora-val="${CSS.escape(bid)}"]`);
+      if (valEl) valEl.textContent = (val > 0 && isSlider ? '+' : '') + val.toFixed(2);
+      schedulePreview();
+      window.StudioAppBridge?.onBlocksChanged?.();
+    });
+
+    $('blockLoraSliders')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-lora-reset]');
+      if (!btn) return;
+      const bid = btn.dataset.loraReset;
+      delete bState.loraOverrides[bid];
+      renderLoraSliders();
+      schedulePreview();
+      window.StudioAppBridge?.onBlocksChanged?.();
+    });
 
     $('chkBlockSafety')?.addEventListener('change', (e) => {
       bState.safetyBase = e.target.checked;
@@ -1066,6 +1167,7 @@
     getRunPayload: () => ({
       selected: [...bState.selected],
       random_slots: [...bState.randomSlots],
+      lora_overrides: { ...bState.loraOverrides },
       extra_pos: bState.extraPos.trim(),
       extra_neg: bState.extraNeg.trim(),
       safety_base: Boolean(bState.safetyBase),

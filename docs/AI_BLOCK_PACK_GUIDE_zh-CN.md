@@ -74,7 +74,7 @@ lowres, worst quality, low quality, bad quality, bad anatomy, bad hands, extra d
    - 仅当两块积木存在语义轴覆盖不到的特殊语义冲突（例如「双手捧杯」与「拿铁杯」重复、或「倚靠栏杆」与「纯色棚拍」违和）时，才补写显式 `conflicts: ["other_id"]`。
 5. **拆解 LoRA 语法（严禁 A1111 语法污染 `pos`！）**：
    - > **⚠️ 强制防呆红线**：**严禁把 A1111 / WebUI 风格的 `<lora:xxx:0.8>` 语法留在 `pos` 里！** ComfyUI 的 `CLIPTextEncode` 不识别 `<lora:...>`，留在 `pos` 里既不会加载模型，还会严重污染提示词 Token。
-   - 若原始词条包含 `<lora:my_style:0.75>` 或注明依赖某个 `.safetensors` 文件，必须把它彻底从 `pos` 中剥离，分别填入该积木的 `"lora": "my_style.safetensors"` 与 `"lora_str": 0.75`（无 LoRA 的积木省略这两个字段或留 `""` 即可）。
+   - 若原始词条包含 `<lora:my_style:0.75>` 或注明依赖某个 `.safetensors` 文件，必须把它彻底从 `pos` 中剥离，分别填入该积木的 `"lora": "my_style.safetensors"` 与 `"lora_str": 0.75`（常规 LoRA 权重 `0.0 ~ 2.0`；文件名含 `slider` 的双极滑块 LoRA 支持 `-2.0 ~ 2.0`；无 LoRA 的积木省略这两个字段或留 `""` 即可）。
 6. **补全 `neg_off` 与必要 `neg`**：
    - 逐条对照「维度 7」（以及用户在 Prompt 里提供的自定义环境额外 `base_negative` 对照区）检查是否需要 `neg_off`；只在确需抑制误画（如俯拍加 `neg: "from below"`）时写简短 `neg`，切忌把整段基础负面抄进每块积木的 `neg`！
 7. **规范命名与输出前自检**：

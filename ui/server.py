@@ -477,15 +477,24 @@ class JobRunner:
                     raise ValueError(
                         f"积木冲突：「{first['a_label']}」与「{first['b_label']}」{first['reason']}（如需强制生成请开启「允许冲突」）"
                     )
+            raw_ov = raw_b.get("lora_overrides") or {}
+            lora_overrides: dict[str, float] = {}
+            if isinstance(raw_ov, dict):
+                for k, v in raw_ov.items():
+                    try:
+                        lora_overrides[str(k).strip()] = max(-2.0, min(2.0, float(v)))
+                    except (TypeError, ValueError):
+                        pass
             sel_objs = [bmap[bid] for bid in sel_ids if bid in bmap]
             char_map = {c["key"]: c for c in meta["chars"]}
             for ck in chars:
-                lchk = resolve_block_lora_slots(char_map.get(ck), sel_objs)
+                lchk = resolve_block_lora_slots(char_map.get(ck), sel_objs, lora_overrides=lora_overrides)
                 if lchk["errors"]:
                     raise ValueError(lchk["errors"][0])
             blocks_config = {
                 "selected": sel_ids,
                 "random_slots": rand_slots,
+                "lora_overrides": lora_overrides,
                 "extra_pos": extra_pos,
                 "extra_neg": extra_neg,
                 "safety_base": safety_base,
@@ -697,6 +706,121 @@ class JobRunner:
             args=(args_obj, run_meta["stop_at"]),
             daemon=True,
         )
+        t.start()
+        return self.snapshot()
+
+    def start_refine(self, src: Path, hires_denoise: float = 0.45, dry_run: bool = False) -> dict[str, Any]:
+        meta_res = extract_png_metadata(src)
+        if not meta_res.get("has_prompt"):
+            raise ValueError("该图片不含 ComfyUI 内嵌工作流元数据，无法一键精修")
+        p = meta_res.get("parsed") or {}
+        pos = str(p.get("positive") or "").strip()
+        neg = str(p.get("negative") or "").strip()
+        if not pos:
+            raise ValueError("未能从 PNG 元数据提取到正向 Prompt，无法一键精修")
+
+        cfg = self.config.get()
+        try:
+            seed = int(p["seed"]) if p.get("seed") is not None else -1
+        except (TypeError, ValueError):
+            seed = -1
+        try:
+            cfg_val = float(p["cfg"]) if p.get("cfg") is not None else float(cfg.get("default_cfg", 5.0))
+        except (TypeError, ValueError):
+            cfg_val = float(cfg.get("default_cfg", 5.0))
+        try:
+            steps = int(p["steps"]) if p.get("steps") is not None else int(cfg.get("default_steps", 28))
+        except (TypeError, ValueError):
+            steps = int(cfg.get("default_steps", 28))
+        try:
+            width = int(p["width"]) if p.get("width") is not None else int(cfg.get("default_width", 832))
+            height = int(p["height"]) if p.get("height") is not None else int(cfg.get("default_height", 1216))
+        except (TypeError, ValueError):
+            width = int(cfg.get("default_width", 832))
+            height = int(cfg.get("default_height", 1216))
+
+        sampler = str(p.get("sampler") or cfg.get("default_sampler") or "dpmpp_2m")
+        scheduler = str(p.get("scheduler") or cfg.get("default_scheduler") or "karras")
+        eff_denoise = max(0.2, min(0.65, float(hires_denoise or cfg.get("default_hires_denoise", 0.45))))
+
+        slots: list[dict[str, Any]] = []
+        for l in (p.get("loras") or [])[:3]:
+            lname = str(l.get("name") or "").strip()
+            if not lname:
+                continue
+            try:
+                lstr = float(l.get("strength") if l.get("strength") is not None else 0.6)
+            except (TypeError, ValueError):
+                lstr = 0.6
+            slots.append({"name": lname, "str": round(lstr, 3)})
+
+        stem = re.sub(r"_00001_$", "", src.stem)
+        refine_job = {
+            "index": 1,
+            "prefix": f"{stem}_hires",
+            "char": "refine",
+            "theme": "refine",
+            "scene": "hires",
+            "body": "refine",
+            "prompt": pos,
+            "negative": neg,
+            "seed": seed,
+            "width": width,
+            "height": height,
+            "steps": steps,
+            "cfg": round(cfg_val, 2),
+            "sampler": sampler,
+            "scheduler": scheduler,
+            "hires_denoise": round(eff_denoise, 3),
+            "skip_hires": False,
+            "slots": slots,
+        }
+        args_obj = {
+            "chars": [],
+            "theme_mode": "refine",
+            "themes": ["refine"],
+            "refine_job": refine_job,
+            "count": 1,
+            "seed": seed,
+            "stop_time": "",
+            "dry_run": bool(dry_run),
+            "skip_hires": False,
+            "cfg": round(cfg_val, 2),
+            "hires_denoise": round(eff_denoise, 3),
+        }
+        preview = f"✨ 一键精修 (Hires Fix denoise={eff_denoise:g}): {src.name} [seed={seed}]"
+
+        with self._lock:
+            if self._state["running"]:
+                raise RuntimeError("当前已有正在运行的出图任务（单卡独占保护），请等待结束或先中断当前任务")
+            if not dry_run:
+                st = self.comfy.get_status()
+                if st["state"] != "ok":
+                    raise RuntimeError(f"ComfyUI 当前状态为「{st.get('label', st['state'])}」，请先启动本机 ComfyUI 或点击右上角「⚙ 设置」检查连接")
+
+            self._stop_event.clear()
+            self._state = {
+                "running": True,
+                "mode": "dryrun" if dry_run else "generate",
+                "stop_mode": "count",
+                "stop_time": "",
+                "stop_at": None,
+                "started_at": time.time(),
+                "finished_at": None,
+                "exit_code": None,
+                "total": 1,
+                "done": 0,
+                "batch_dir": "",
+                "batch_name": "",
+                "command_preview": preview,
+                "logs": [{"t": now_str(), "level": "cmd", "text": f"$ {preview}"}],
+                "images": [],
+                "dry_jobs": [],
+                "error": "",
+            }
+
+        self.hub.broadcast("state", self.snapshot())
+        t = threading.Thread(target=self._run_worker, args=(args_obj, None), daemon=True)
         t.start()
         return self.snapshot()
 
@@ -1845,6 +1969,14 @@ def make_handler(
                         avail_loras = comfy.get_models().get("loras") or []
                     except Exception:
                         avail_loras = []
+                    raw_ov = payload.get("lora_overrides") or {}
+                    lora_overrides: dict[str, float] = {}
+                    if isinstance(raw_ov, dict):
+                        for k, v in raw_ov.items():
+                            try:
+                                lora_overrides[str(k).strip()] = max(-2.0, min(2.0, float(v)))
+                            except (TypeError, ValueError):
+                                pass
                     compiled = compile_block_prompt(
                         ch,
                         bp,
@@ -1856,6 +1988,7 @@ def make_handler(
                         drops=drops,
                         sfw_only=sfw_only,
                         available_loras=avail_loras if avail_loras else None,
+                        lora_overrides=lora_overrides,
                     )
                     self._send_json(200, {"ok": True, "conflicts": confs, **compiled})
                     return
@@ -1950,6 +2083,17 @@ def make_handler(
                             clear=bool(payload.get("clear", False)),
                         ),
                     )
+                    return
+
+                if path == "/api/refine":
+                    payload = self._read_json_body()
+                    root_key = str(payload.get("root") or "out")
+                    rel = str(payload.get("rel") or "")
+                    denoise = float(payload.get("hires_denoise", 0.45) or 0.45)
+                    dry_run = bool(payload.get("dry_run", False))
+                    src = gallery.resolve_item(root_key, rel)
+                    st = runner.start_refine(src, hires_denoise=denoise, dry_run=dry_run)
+                    self._send_json(200, {"ok": True, "state": st})
                     return
 
                 if path == "/api/gallery/trash":

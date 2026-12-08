@@ -27,12 +27,14 @@ A zero-dependency Python 3 + PWA **Web Console & Remote Gallery** for local Comf
    - **By Time**: Stop after a duration (`15m`–`4h` or `1–1439` min) or at a specific clock time (automatically rolls over past midnight). Gracefully finishes the active image before stopping; DryRun automatically samples 6 jobs in timer mode.
 3. **Cross-Device Favorites (Pinned + Dedicated `★ 收藏` View)**
    - Starred characters & themes persist in `~/.comfy_studio_ui_prefs.json` and sync automatically across desktop and mobile browsers.
-4. **Live SSE Stream & Darkroom Lightbox**
+4. **Live SSE Stream, Darkroom Lightbox & One-Click Hires Fix Refine**
    - Real-time logs and streaming thumbnail previews over Server-Sent Events (`/api/stream`).
-   - Full-screen lightbox with PNG embedded prompt / LoRA / CFG / Seed inspection, favorites, original download, and Windows Recycle Bin deletion.
-5. **Same-Port Remote Gallery (`/gallery`)**
-   - Switch between recent outputs (`out/`) and archive folders (`COMFY_STUDIO_ARCHIVE`), filter by batch/character/theme/favorites, serve ~30 KB WebP thumbnails (when Pillow is installed; falls back cleanly to originals otherwise).
-6. **Mobile PWA Ready**
+   - Full-screen lightbox with PNG embedded prompt / LoRA / CFG / Seed inspection, **✨ One-Click Refine** (`POST /api/refine`, re-running exact Seed + Prompt + LoRAs with full Hires Fix), favorites, original download, and Windows Recycle Bin deletion.
+5. **Anti-Conflict Prompt Block Builder (`/api/blocks/*`)**
+   - 8 structured slots, dual-layer conflict detection, drop-in `block_packs/*.json` manager, **🎰 One-Click Per-Image Blindbox**, optional LoRA binding (3-slot & `<= 2.2` abs-cap guardrails), and **⚡ Live LoRA / Bipolar Slider Weight Tuning** (`-2.0 ~ +2.0` auto-detected for `slider` LoRAs).
+6. **Same-Port Remote Gallery (`/gallery`)**
+   - Switch between recent outputs (`Output`) and archive folders (`Archive`), filter by batch/character/theme/favorites, serve ~30 KB WebP thumbnails (when Pillow is installed; falls back cleanly to originals otherwise), sync reading-position bookmarks (`🔖`), and trigger **✨ One-Click Refine** directly from the lightbox.
+7. **Mobile PWA Ready**
    - Responsive `390×844` mobile layout with `manifest.json` and app icons (`icon-192.png` / `icon-512.png`).
 
 ---

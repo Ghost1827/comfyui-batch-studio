@@ -324,8 +324,16 @@
       if (state.lbIndex !== idx) return;
       const p = data.parsed || {};
       if (!data.has_prompt) {
+        if ($('btnLbRefine')) {
+          $('btnLbRefine').disabled = true;
+          $('btnLbRefine').textContent = '✨ 一键精修';
+        }
         $('gLbMeta').innerHTML = '<div class="field-hint">该图片不含 ComfyUI 内嵌配方元数据。</div>';
         return;
+      }
+      if ($('btnLbRefine')) {
+        $('btnLbRefine').disabled = false;
+        $('btnLbRefine').textContent = p.hires ? '✨ 重新精修' : '✨ 一键精修';
       }
       const loras = (p.loras || []).map((l) => `${l.name} (${l.strength})`).join('\n') || '无';
       $('gLbMeta').innerHTML = `
@@ -360,6 +368,25 @@
       }
     } catch (err) {
       $('gLbMeta').innerHTML = `<div class="field-hint danger">读取失败：${escHtml(err.message)}</div>`;
+    }
+  }
+
+  async function refineCurrent() {
+    const it = state.items[state.lbIndex];
+    if (!it) return;
+    const btn = $('btnLbRefine');
+    if (btn) btn.disabled = true;
+    try {
+      await api('/api/refine', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ root: it.root, rel: it.rel, hires_denoise: 0.45 }),
+      });
+      toast(`已发送一键精修任务到主控制台（同 Seed + Hires Fix）：${it.name}`, 'ok');
+    } catch (err) {
+      toast(`一键精修启动失败：${err.message}`, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -496,6 +523,7 @@
     $('gLbBackdrop').onclick = () => { $('gLightbox').hidden = true; state.lbIndex = -1; };
     $('btnLbPrev').onclick = () => openLightbox(state.lbIndex - 1);
     $('btnLbNext').onclick = () => openLightbox(state.lbIndex + 1);
+    if ($('btnLbRefine')) $('btnLbRefine').onclick = refineCurrent;
     $('btnLbFav').onclick = () => toggleFav(state.lbIndex);
     $('btnLbMark').onclick = () => toggleMark(state.lbIndex);
     $('btnLbTrash').onclick = trashCurrent;
