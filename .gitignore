@@ -1,0 +1,31 @@
+# Outputs & Models
+out/
+models/
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.bin
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.tar
+*.tar.gz
+*.zip
+
+# Secrets & Credentials
+.hf_token
+*_token*
+*secret*
+_colab_accounts/
+.env
+
+# Logs & Temp
+*.log
+*.tmp
+*.bak
+__pycache__/
+_work/
+.DS_Store
+Thumbs.db
