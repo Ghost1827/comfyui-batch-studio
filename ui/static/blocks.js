@@ -18,7 +18,7 @@
     el.className = `toast ${kind}`;
     el.textContent = msg;
     stack.appendChild(el);
-    setTimeout(() => el.remove(), 3600);
+    setTimeout(() => el.remove(), 3800);
   }
 
   async function reqJson(url, opts = {}) {
@@ -29,8 +29,9 @@
   }
 
   const bState = {
-    catalog: { slots: [], axes: {}, unique_tags: {}, packs: [], blocks: [] },
+    catalog: { slots: [], axes: {}, unique_tags: {}, packs: [], blocks: [], max_lora_slots: 3, lora_total_cap: 2.2 },
     blockMap: new Map(),
+    availableLoras: [],
     selected: [],
     randomSlots: [],
     extraPos: '',
@@ -41,15 +42,26 @@
     previewTimer: null,
   };
 
-  /* ---------- Isomorphic Dual-Layer Conflict Checker ---------- */
+  function normLora(name) {
+    return String(name || '').replace(/\//g, '\\').trim().toLowerCase();
+  }
+
+  function getSelectedCharObjs() {
+    const ctx = window.StudioAppBridge?.getContext?.() || {};
+    return Array.isArray(ctx.selectedCharObjs) ? ctx.selectedCharObjs : [];
+  }
+
+  function getMaxLoraSlots() {
+    return Number(bState.catalog.max_lora_slots || 3);
+  }
+
+  /* ---------- Isomorphic Dual-Layer Conflict & LoRA Guard ---------- */
   function parseAxes(exclTags) {
     const map = {};
     for (const raw of exclTags || []) {
       const s = String(raw || '').trim().toLowerCase();
       const idx = s.indexOf(':');
-      if (idx > 0) {
-        map[s.slice(0, idx).trim()] = s.slice(idx + 1).trim();
-      }
+      if (idx > 0) map[s.slice(0, idx).trim()] = s.slice(idx + 1).trim();
     }
     return map;
   }
@@ -69,9 +81,7 @@
       if (vb !== undefined && vb !== va) {
         const meta = axesMeta[ax];
         if (meta) {
-          const vaCn = meta.values?.[va] || va;
-          const vbCn = meta.values?.[vb] || vb;
-          return `${meta.label}冲突（${vaCn} vs ${vbCn}）`;
+          return `${meta.label}冲突（${meta.values?.[va] || va} vs ${meta.values?.[vb] || vb}）`;
         }
         return `语义轴冲突（${ax}:${va} vs ${ax}:${vb}）`;
       }
@@ -81,9 +91,7 @@
     const uB = new Set((b.unique_tags || []).map((x) => String(x).toLowerCase()));
     const uMeta = bState.catalog.unique_tags || {};
     for (const t of uA) {
-      if (uB.has(t)) {
-        return `独占资源冲突（${uMeta[t] || t}）`;
-      }
+      if (uB.has(t)) return `独占资源冲突（${uMeta[t] || t}）`;
     }
     if (
       (uA.has('res:both_hands') && uB.has('res:one_hand_busy')) ||
@@ -91,8 +99,82 @@
     ) {
       return '手部占用冲突（双手动作无法再叠手持道具）';
     }
-
     return null;
+  }
+
+  function checkCharBanAction(blk) {
+    const chars = getSelectedCharObjs();
+    const lLow = String(blk.lora || '').toLowerCase();
+    const pLow = String(blk.pos || '').toLowerCase();
+    for (const ch of chars) {
+      for (const b of ch.ban_action || []) {
+        const bl = String(b || '').trim().toLowerCase();
+        if (!bl) continue;
+        if ((lLow && lLow.includes(bl)) || (pLow && pLow.includes(bl))) {
+          return { charName: ch.cn || ch.key, ban: b };
+        }
+      }
+    }
+    return null;
+  }
+
+  function computeLoraUsageExcludingSlot(excludeSlotKey = null) {
+    const chars = getSelectedCharObjs();
+    // Use worst-case: if any selected char uses a LoRA, reserve Slot 1
+    let maxUsed = new Set();
+    const charLoras = chars.filter((c) => c.lora && Number(c.str || 0) > 0).map((c) => normLora(c.lora));
+    if (charLoras.length) {
+      maxUsed.add(charLoras[0]);
+    }
+    for (const sid of bState.selected) {
+      const blk = bState.blockMap.get(sid);
+      if (!blk) continue;
+      if (excludeSlotKey && blk.slot === excludeSlotKey) continue;
+      if (blk.lora && Number(blk.lora_str || 0) > 0) {
+        maxUsed.add(normLora(blk.lora));
+      }
+    }
+    return maxUsed;
+  }
+
+  function checkLoraLimitForCandidate(candidate) {
+    if (!candidate.lora || Number(candidate.lora_str || 0) <= 0) return null;
+    const slotDef = (bState.catalog.slots || []).find((s) => s.key === candidate.slot);
+    const excludeSlot = slotDef && slotDef.mode === 'single' ? candidate.slot : null;
+    const used = computeLoraUsageExcludingSlot(excludeSlot);
+    const cNorm = normLora(candidate.lora);
+    if (!used.has(cNorm) && used.size >= getMaxLoraSlots()) {
+      return `LoRA 槽位已满 (${used.size}/${getMaxLoraSlots()})，角色已保底占槽，请先取消一个带 ⚡ 的积木`;
+    }
+    return null;
+  }
+
+  function getActiveLoraErrors() {
+    const errs = [];
+    const maxSlots = getMaxLoraSlots();
+    const chars = getSelectedCharObjs();
+    const selObjs = bState.selected.map((id) => bState.blockMap.get(id)).filter(Boolean);
+
+    for (const blk of selObjs) {
+      const ban = checkCharBanAction(blk);
+      if (ban) {
+        errs.push(`角色「${ban.charName}」的 ban_action(${ban.ban}) 禁用积木「${blk.label}」`);
+      }
+    }
+
+    const targets = chars.length ? chars : [{ key: '', lora: '', str: 0 }];
+    for (const ch of targets) {
+      const used = new Set();
+      if (ch.lora && Number(ch.str || 0) > 0) used.add(normLora(ch.lora));
+      for (const blk of selObjs) {
+        if (blk.lora && Number(blk.lora_str || 0) > 0) used.add(normLora(blk.lora));
+      }
+      if (used.size > maxSlots) {
+        errs.push(`当前 LoRA 槽位已达 ${used.size} 个（上限 ${maxSlots} 槽），请取消多余的 ⚡ 积木`);
+        break;
+      }
+    }
+    return errs;
   }
 
   function findConflictWithSelection(candidate) {
@@ -100,13 +182,10 @@
       if (sid === candidate.id) continue;
       const other = bState.blockMap.get(sid);
       if (!other) continue;
-      // Within single-select slot, clicking another block simply switches — not a cross-slot lock
       const slotDef = (bState.catalog.slots || []).find((s) => s.key === candidate.slot);
       if (slotDef && slotDef.mode === 'single' && other.slot === candidate.slot) continue;
       const reason = checkPairConflict(candidate, other);
-      if (reason) {
-        return { other, reason };
-      }
+      if (reason) return { other, reason };
     }
     return null;
   }
@@ -118,19 +197,16 @@
         const a = bState.blockMap.get(bState.selected[i]);
         const b = bState.blockMap.get(bState.selected[j]);
         const reason = checkPairConflict(a, b);
-        if (reason) {
-          out.push({ a, b, reason });
-        }
+        if (reason) out.push({ a, b, reason });
       }
     }
     return out;
   }
 
-  /* ---------- Catalog Loading ---------- */
+  /* ---------- Catalog & LoRA List Loading ---------- */
   function applyCatalog(cat) {
-    bState.catalog = cat || { slots: [], axes: {}, unique_tags: {}, packs: [], blocks: [] };
+    bState.catalog = cat || { slots: [], axes: {}, unique_tags: {}, packs: [], blocks: [], max_lora_slots: 3, lora_total_cap: 2.2 };
     bState.blockMap = new Map((bState.catalog.blocks || []).map((b) => [b.id, b]));
-    // Prune any selected IDs that belong to disabled/deleted packs
     bState.selected = bState.selected.filter((id) => bState.blockMap.has(id));
     renderSlots();
     schedulePreview();
@@ -149,6 +225,38 @@
     }
   }
 
+  async function loadAvailableLoras() {
+    try {
+      const data = await reqJson('/api/blocks/loras');
+      if (Array.isArray(data.loras)) {
+        bState.availableLoras = data.loras;
+        populateLoraDropdown();
+        return;
+      }
+    } catch (_) {}
+    try {
+      const data = await reqJson('/api/comfy/models');
+      if (Array.isArray(data.loras)) {
+        bState.availableLoras = data.loras;
+        populateLoraDropdown();
+      }
+    } catch (_) {}
+  }
+
+  function populateLoraDropdown() {
+    const sel = $('cbLoraSelect');
+    if (!sel) return;
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">不绑定 LoRA</option>';
+    for (const name of bState.availableLoras) {
+      const opt = document.createElement('option');
+      opt.value = name;
+      opt.textContent = name;
+      sel.appendChild(opt);
+    }
+    if (cur && bState.availableLoras.includes(cur)) sel.value = cur;
+  }
+
   /* ---------- Render 8 Slots ---------- */
   function renderSlots() {
     const box = $('blockSlotsContainer');
@@ -160,15 +268,27 @@
     }
 
     const activeConflicts = getActiveConflicts();
+    const loraErrors = getActiveLoraErrors();
     const banner = $('blockConflictBanner');
     if (banner) {
+      const parts = [];
+      if (loraErrors.length) {
+        parts.push(`<div class="banner-err"><strong>⛔ LoRA 护栏拦截：</strong>${loraErrors.map(escHtml).join('；')}</div>`);
+      }
       if (activeConflicts.length) {
+        parts.push(
+          `<div><strong>⚠ 当前存在 ${activeConflicts.length} 组冲突积木（老手解锁态）：</strong>` +
+            activeConflicts.map((c) => `「${escHtml(c.a.label)}」×「${escHtml(c.b.label)}」(${escHtml(c.reason)})`).join('；') +
+            '</div>',
+        );
+      }
+      if (parts.length) {
         banner.hidden = false;
-        banner.innerHTML = `<strong>⚠ 当前存在 ${activeConflicts.length} 组冲突积木（老手解锁态）：</strong>` +
-          activeConflicts.map((c) => `「${escHtml(c.a.label)}」×「${escHtml(c.b.label)}」(${escHtml(c.reason)})`).join('；');
+        banner.className = `block-conflict-banner ${loraErrors.length ? 'has-error' : ''}`;
+        banner.innerHTML = parts.join('');
       } else {
         banner.hidden = true;
-        banner.textContent = '';
+        banner.innerHTML = '';
       }
     }
 
@@ -191,29 +311,39 @@
               .map((blk) => {
                 const isSel = bState.selected.includes(blk.id);
                 const conf = !isSel ? findConflictWithSelection(blk) : null;
-                const isLocked = Boolean(conf && !bState.allowConflicts);
-                const isWarnConf = Boolean(conf && bState.allowConflicts);
+                const banHit = checkCharBanAction(blk);
+                const loraCapHit = !isSel ? checkLoraLimitForCandidate(blk) : null;
+                const hardBlocked = Boolean(banHit || loraCapHit);
+                const isLocked = Boolean(hardBlocked || (conf && !bState.allowConflicts));
+                const isWarnConf = Boolean(!hardBlocked && conf && bState.allowConflicts);
                 const atCap = !isSel && !isRand && slot.mode === 'multi' && selInSlot.length >= slot.max_select;
                 const isCustom = blk.pack_id === '_custom';
+                const hasLora = Boolean(blk.lora && Number(blk.lora_str || 0) > 0);
                 const classes = [
                   'blk-chip',
                   isSel ? 'selected' : '',
                   isLocked ? 'conflicted' : '',
+                  hardBlocked ? 'hard-blocked' : '',
                   isWarnConf ? 'warn-conflict' : '',
                   atCap && !isLocked ? 'capped' : '',
+                  hasLora ? 'has-lora' : '',
                 ]
                   .filter(Boolean)
                   .join(' ');
                 const tipLines = [
                   blk.desc || blk.label,
                   `词条: ${blk.pos}`,
+                  hasLora ? `⚡ 绑定 LoRA: ${blk.lora} (权重 ${blk.lora_str})` : '',
                   blk.neg_off?.length ? `自动解除负面: ${blk.neg_off.join(', ')}` : '',
+                  banHit ? `⛔ 角色「${banHit.charName}」的 ban_action(${banHit.ban}) 禁用此积木` : '',
+                  loraCapHit ? `⛔ ${loraCapHit}` : '',
                   conf ? `⚠ 与「${conf.other.label}」冲突：${conf.reason}` : '',
                   atCap ? `已达本槽上限 (${slot.max_select} 项)，请先取消一项` : '',
                 ].filter(Boolean);
-                return `<button type="button" class="${classes}" data-blk-id="${escHtml(blk.id)}" data-blk-slot="${escHtml(slot.key)}" ${isLocked ? `data-conf-msg="${escHtml(`与「${conf.other.label}」冲突：${conf.reason}`)}"` : ''} title="${escHtml(tipLines.join('\n'))}">
+                return `<button type="button" class="${classes}" data-blk-id="${escHtml(blk.id)}" data-blk-slot="${escHtml(slot.key)}" title="${escHtml(tipLines.join('\n'))}">
                   ${isLocked ? '<span class="blk-lock-ico" aria-hidden="true">⊘</span>' : ''}
                   <span class="blk-chip-label">${escHtml(blk.label)}</span>
+                  ${hasLora ? `<span class="blk-lora-badge" title="LoRA: ${escHtml(blk.lora)} @ ${escHtml(blk.lora_str)}">⚡${escHtml(blk.lora_str)}</span>` : ''}
                   ${isCustom ? `<span class="blk-del-x" data-del-custom="${escHtml(blk.id)}" title="删除此自定义积木">&times;</span>` : ''}
                 </button>`;
               })
@@ -226,7 +356,7 @@
               <span class="block-slot-name">${escHtml(slot.label)}</span>
               <span class="block-slot-rule">${escHtml(ruleTxt)}</span>
             </div>
-            <button type="button" class="blk-rand-btn ${isRand ? 'active' : ''}" data-slot-rand="${escHtml(slot.key)}" title="开启后每张图都会自动避开其他已选槽位冲突，随机抽 1 块本槽积木">
+            <button type="button" class="blk-rand-btn ${isRand ? 'active' : ''}" data-slot-rand="${escHtml(slot.key)}" title="开启后每张图都会自动避开冲突与超槽 LoRA，随机抽 1 块本槽积木">
               🎲 ${isRand ? '每张随机中' : '每张随机'}
             </button>
           </div>
@@ -252,14 +382,24 @@
       return;
     }
 
-    // Check cross-slot conflict
+    const banHit = checkCharBanAction(blk);
+    if (banHit) {
+      notify(`不可选择：角色「${banHit.charName}」的 ban_action(${banHit.ban}) 禁用积木「${blk.label}」`, 'error');
+      return;
+    }
+
+    const loraLimitMsg = checkLoraLimitForCandidate(blk);
+    if (loraLimitMsg) {
+      notify(loraLimitMsg, 'error');
+      return;
+    }
+
     const conf = findConflictWithSelection(blk);
     if (conf && !bState.allowConflicts) {
       notify(`不可叠放：「${blk.label}」与「${conf.other.label}」${conf.reason}（可先取消旧项或开启「允许冲突」）`, 'error');
       return;
     }
 
-    // Picking a concrete block turns off per-slot random for that slot
     bState.randomSlots = bState.randomSlots.filter((s) => s !== blk.slot);
 
     if (slot.mode === 'single') {
@@ -285,7 +425,6 @@
       bState.randomSlots.splice(idx, 1);
     } else {
       bState.randomSlots.push(slotKey);
-      // Clear pinned selections in this slot so backend rolls fresh each image
       bState.selected = bState.selected.filter((id) => bState.blockMap.get(id)?.slot !== slotKey);
     }
     renderSlots();
@@ -296,14 +435,29 @@
   function rollInspirationCombo() {
     const rollOrder = ['framing', 'scene', 'pose', 'lighting', 'expression', 'style', 'props'];
     const picked = [];
+    const usedLoras = new Set();
+    const chars = getSelectedCharObjs();
+    if (chars.some((c) => c.lora && Number(c.str || 0) > 0)) {
+      usedLoras.add(normLora(chars.find((c) => c.lora && Number(c.str || 0) > 0).lora));
+    }
+    const maxSlots = getMaxLoraSlots();
+
     for (const slotKey of rollOrder) {
       const cands = (bState.catalog.blocks || []).filter((b) => b.slot === slotKey);
-      const compat = cands.filter((c) => picked.every((p) => !checkPairConflict(c, p)));
+      const compat = cands.filter((c) => {
+        if (!picked.every((p) => !checkPairConflict(c, p))) return false;
+        if (checkCharBanAction(c)) return false;
+        if (c.lora && Number(c.lora_str || 0) > 0) {
+          const n = normLora(c.lora);
+          if (!usedLoras.has(n) && usedLoras.size >= maxSlots) return false;
+        }
+        return true;
+      });
       if (!compat.length) continue;
-      // Leave props optional 35% of the time for cleaner compositions
       if (slotKey === 'props' && Math.random() < 0.35) continue;
       const choice = compat[Math.floor(Math.random() * compat.length)];
       picked.push(choice);
+      if (choice.lora && Number(choice.lora_str || 0) > 0) usedLoras.add(normLora(choice.lora));
     }
     bState.selected = picked.map((b) => b.id);
     bState.randomSlots = [];
@@ -325,15 +479,48 @@
     window.StudioAppBridge?.onBlocksChanged?.();
   }
 
-  /* ---------- Live Prompt Preview ---------- */
+  /* ---------- Live Prompt & LoRA Preview ---------- */
   function schedulePreview() {
     if (bState.previewTimer) clearTimeout(bState.previewTimer);
     bState.previewTimer = setTimeout(fetchPreview, 90);
   }
 
+  function renderLoraPreview(res) {
+    const loraEl = $('blockPreviewLoras');
+    if (!loraEl) return;
+    const slots = res?.lora_slots || [];
+    if (!slots.length) {
+      loraEl.innerHTML = '<span class="field-hint">无 LoRA（纯底模运行）</span>';
+      return;
+    }
+    const maxSlots = getMaxLoraSlots();
+    const total = Number(res.lora_total_str || 0).toFixed(2).replace(/\.?0+$/, '');
+    const pills = slots.map((s, idx) => {
+      const roleTag = s.role === 'char' ? '角色' : '⚡积木';
+      const cls = ['lora-slot-pill', s.role === 'char' ? 'is-char' : 'is-blk', s.missing ? 'missing' : '', s.scaled ? 'scaled' : '']
+        .filter(Boolean)
+        .join(' ');
+      const strTxt = s.scaled ? `${s.orig_str}→${s.str}` : `${s.str}`;
+      const flags = [
+        s.scaled ? '已衰减' : '',
+        s.missing ? '⚠文件缺失' : '',
+      ].filter(Boolean).join(' · ');
+      return `<span class="${cls}" title="${escHtml(`${roleTag} [${s.source || ''}] ${s.name} @ ${strTxt}`)}">
+        <span class="lora-slot-idx">#${idx + 1}</span>
+        <span>${escHtml(roleTag)}</span>
+        <code>${escHtml(s.name)}</code>
+        <strong>${escHtml(strTxt)}</strong>
+        ${flags ? `<span class="lora-slot-flag">${escHtml(flags)}</span>` : ''}
+      </span>`;
+    });
+    pills.push(`<span class="lora-slot-summary">槽位 ${slots.length}/${maxSlots} · 总权重 ${escHtml(total)}/${bState.catalog.lora_total_cap || 2.2}</span>`);
+    loraEl.innerHTML = pills.join('');
+  }
+
   async function fetchPreview() {
     const posEl = $('blockPreviewPos');
     const negEl = $('blockPreviewNeg');
+    const loraEl = $('blockPreviewLoras');
     const rmEl = $('blockPreviewRemoved');
     const warnEl = $('blockPreviewWarns');
     const outfitBadge = $('blockOutfitBadge');
@@ -353,6 +540,7 @@
     if (!bState.selected.length && !bState.randomSlots.length && !bState.extraPos.trim()) {
       posEl.textContent = '点选上方积木、开启单槽「🎲 每张随机」，或点击「🎲 一键灵感搭配」开始拼装...';
       negEl.textContent = '—';
+      if (loraEl) loraEl.textContent = '—';
       if (rmEl) rmEl.hidden = true;
       if (warnEl) warnEl.hidden = true;
       if (outfitBadge) outfitBadge.hidden = true;
@@ -381,10 +569,9 @@
       bState.lastPreview = res;
       posEl.textContent = res.prompt || '（空）';
       negEl.textContent = res.negative || '（空）';
+      renderLoraPreview(res);
 
-      if (outfitBadge) {
-        outfitBadge.hidden = !res.outfit_replaced;
-      }
+      if (outfitBadge) outfitBadge.hidden = !res.outfit_replaced;
       if (rmEl) {
         if (res.removed_neg && res.removed_neg.length) {
           rmEl.hidden = false;
@@ -395,10 +582,10 @@
         }
       }
       if (warnEl) {
-        const warns = res.warnings || [];
-        if (warns.length) {
+        const allWarns = [...(res.lora_errors || []).map((e) => `⛔ ${e}`), ...(res.warnings || [])];
+        if (allWarns.length) {
           warnEl.hidden = false;
-          warnEl.textContent = warns.join(' ｜ ');
+          warnEl.textContent = allWarns.join(' ｜ ');
         } else {
           warnEl.hidden = true;
         }
@@ -451,7 +638,8 @@
     out.className = `pack-validate-out ${res.ok ? 'ok' : 'err'}`;
     const lines = [];
     if (res.ok) {
-      lines.push(`✓ 校验通过：${res.stats?.name || ''}（${res.stats?.pack_id}），共 ${res.stats?.block_count || 0} 块积木。`);
+      const lcnt = res.stats?.lora_block_count ? `（其中 ${res.stats.lora_block_count} 块绑定 LoRA）` : '';
+      lines.push(`✓ 校验通过：${res.stats?.name || ''}（${res.stats?.pack_id}），共 ${res.stats?.block_count || 0} 块积木${lcnt}。`);
     } else {
       lines.push(`✕ 发现 ${(res.errors || []).length} 处错误：`);
       for (const e of res.errors || []) lines.push(`  • ${e}`);
@@ -548,7 +736,7 @@
     }
   }
 
-  function openCustomBlockModal() {
+  async function openCustomBlockModal() {
     populateCustomBlockForm();
     $('cbLabelInput').value = '';
     $('cbIdInput').value = '';
@@ -556,10 +744,17 @@
     $('cbNegInput').value = '';
     $('cbNegOffInput').value = '';
     $('cbDescInput').value = '';
+    if ($('cbLoraSelect')) $('cbLoraSelect').value = '';
+    if ($('cbLoraStrInput')) $('cbLoraStrInput').value = '0.6';
     $('cbExclTagGrid')?.querySelectorAll('input[type="checkbox"]').forEach((c) => {
       c.checked = false;
     });
     $('customBlockModal').hidden = false;
+    if (!bState.availableLoras.length) {
+      await loadAvailableLoras();
+    } else {
+      populateLoraDropdown();
+    }
   }
 
   async function saveCustomBlock() {
@@ -568,6 +763,8 @@
     try {
       const excl = [];
       $('cbExclTagGrid')?.querySelectorAll('input[type="checkbox"]:checked').forEach((c) => excl.push(c.value));
+      const loraName = ($('cbLoraSelect')?.value || '').trim();
+      const loraStr = parseFloat($('cbLoraStrInput')?.value || '0.6');
       const payload = {
         id: ($('cbIdInput').value || '').trim(),
         slot: $('cbSlotSelect').value,
@@ -577,6 +774,8 @@
         neg_off: ($('cbNegOffInput').value || '').trim(),
         desc: ($('cbDescInput').value || '').trim(),
         excl_tags: excl,
+        lora: loraName,
+        lora_str: loraName ? (Number.isFinite(loraStr) ? loraStr : 0.6) : 0.0,
       };
       const res = await reqJson('/api/blocks/item', {
         method: 'POST',
@@ -585,7 +784,7 @@
       });
       applyCatalog(res.catalog);
       $('customBlockModal').hidden = true;
-      notify(`已添加自定义积木「${res.block.label}」`, 'ok');
+      notify(`已添加自定义积木「${res.block.label}」${loraName ? ` (⚡${loraName})` : ''}`, 'ok');
     } catch (err) {
       notify(`保存积木失败：${err.message}`, 'error');
     } finally {
@@ -593,20 +792,26 @@
     }
   }
 
-  /* ---------- Save Block Combo as Custom Theme ---------- */
+  /* ---------- Save Block Combo as Custom Theme (public studio) ---------- */
   function openSaveThemeModal() {
+    if (!$('saveBlockThemeModal')) return;
     if (!bState.selected.length && !bState.randomSlots.length && !bState.extraPos.trim()) {
       notify('请先至少选 1 块积木、开启 1 个随机槽或填写补充词再保存主题', 'error');
       return;
     }
-    const labels = bState.selected.map((id) => bState.blockMap.get(id)?.label || id);
+    const selObjs = bState.selected.map((id) => bState.blockMap.get(id)).filter(Boolean);
+    const labels = selObjs.map((b) => b.label || b.id);
+    const loraObjs = selObjs.filter((b) => b.lora && Number(b.lora_str || 0) > 0);
     const stamp = String(Date.now()).slice(-4);
     $('stKeyInput').value = `custom_blk_${stamp}`;
     $('stCnInput').value = labels.slice(0, 3).join(' · ') || '我的积木主题';
     $('stDescInput').value = `积木组合：${labels.join(' + ') || '自定义拼装'}${bState.randomSlots.length ? `（含随机槽：${bState.randomSlots.join(',')}）` : ''}`;
-    const hasOutfit = bState.selected.some((id) => bState.blockMap.get(id)?.slot === 'outfit');
-    $('stSummaryHint').textContent = hasOutfit
-      ? '提示：本组合包含服装积木，保存的主题将自动标记 replace_outfit=true，复用时自动替换角色默认服装。'
+    const hasOutfit = selObjs.some((b) => b.slot === 'outfit');
+    const notes = [];
+    if (hasOutfit) notes.push('含服装积木（自动标记 replace_outfit=true 防混穿）');
+    if (loraObjs.length) notes.push(`将保留 ${Math.min(2, loraObjs.length)} 个积木 LoRA（${loraObjs.slice(0, 2).map((b) => `${b.lora}@${b.lora_str}`).join(' + ')}）`);
+    $('stSummaryHint').textContent = notes.length
+      ? `提示：${notes.join('；')}。`
       : '提示：保存后将写入 presets.json，立即出现在「自选主题 → 自定义」中。';
     $('saveBlockThemeModal').hidden = false;
   }
@@ -622,6 +827,7 @@
       const posExtra = [];
       const negParts = [];
       const negOff = [];
+      const blockLoras = [];
       let replaceOutfit = false;
 
       for (const blk of selectedObjs) {
@@ -634,11 +840,15 @@
         }
         if (blk.neg) negParts.push(blk.neg);
         for (const no of blk.neg_off || []) negOff.push(no);
+        if (blk.lora && Number(blk.lora_str || 0) > 0) {
+          if (!blockLoras.some((x) => normLora(x.name) === normLora(blk.lora))) {
+            blockLoras.push({ name: blk.lora, str: Number(blk.lora_str) });
+          }
+        }
       }
       if (bState.extraPos.trim()) posExtra.push(bState.extraPos.trim());
       if (bState.extraNeg.trim()) negParts.push(bState.extraNeg.trim());
 
-      // Expand random slots for pose / expression / scene into candidate pools
       for (const rs of bState.randomSlots) {
         const compat = (bState.catalog.blocks || [])
           .filter((b) => b.slot === rs && selectedObjs.every((s) => !checkPairConflict(b, s)))
@@ -660,6 +870,10 @@
         neg: negParts.join(', '),
         neg_off: Array.from(new Set(negOff)),
         replace_outfit: replaceOutfit,
+        action_lora: blockLoras[0]?.name || '',
+        action_str: blockLoras[0]?.str || 0,
+        extra_lora: blockLoras[1]?.name || '',
+        extra_str: blockLoras[1]?.str || 0,
       };
       await reqJson('/api/presets/theme', {
         method: 'POST',
@@ -705,9 +919,7 @@
       }
 
       const chip = e.target.closest('[data-blk-id]');
-      if (chip) {
-        toggleBlock(chip.dataset.blkId);
-      }
+      if (chip) toggleBlock(chip.dataset.blkId);
     });
 
     $('btnBlockInspire')?.addEventListener('click', rollInspirationCombo);
@@ -748,7 +960,6 @@
       notify('已复制最终正向提示词', 'ok');
     });
 
-    // Pack Manager Modal
     const closePackMgr = () => { $('packManagerModal').hidden = true; };
     $('btnOpenPackMgr')?.addEventListener('click', () => {
       loadBlocks(true);
@@ -763,8 +974,7 @@
       const f = e.target.files?.[0];
       if (!f) return;
       try {
-        const text = await f.text();
-        $('packJsonInput').value = text;
+        $('packJsonInput').value = await f.text();
         validatePackInput();
       } catch (err) {
         notify(`读取文件失败：${err.message}`, 'error');
@@ -821,7 +1031,6 @@
       }
     });
 
-    // Custom Single Block Modal
     const closeCb = () => { $('customBlockModal').hidden = true; };
     $('btnOpenAddBlock')?.addEventListener('click', openCustomBlockModal);
     $('btnCloseCustomBlock')?.addEventListener('click', closeCb);
@@ -829,8 +1038,7 @@
     $('customBlockBackdrop')?.addEventListener('click', closeCb);
     $('btnSaveCustomBlock')?.addEventListener('click', saveCustomBlock);
 
-    // Save as Custom Theme Modal
-    const closeSt = () => { $('saveBlockThemeModal').hidden = true; };
+    const closeSt = () => { if ($('saveBlockThemeModal')) $('saveBlockThemeModal').hidden = true; };
     $('btnSaveBlockTheme')?.addEventListener('click', openSaveThemeModal);
     $('btnCloseSaveTheme')?.addEventListener('click', closeSt);
     $('btnCancelSaveTheme')?.addEventListener('click', closeSt);
@@ -847,8 +1055,14 @@
 
   /* ---------- Public Bridge for app.js ---------- */
   window.StudioBlocks = {
-    refresh: () => loadBlocks(true),
-    refreshPreview: () => schedulePreview(),
+    refresh: () => {
+      loadBlocks(true);
+      loadAvailableLoras();
+    },
+    refreshPreview: () => {
+      renderSlots();
+      schedulePreview();
+    },
     getRunPayload: () => ({
       selected: [...bState.selected],
       random_slots: [...bState.randomSlots],
@@ -861,6 +1075,11 @@
       const parts = [];
       if (bState.selected.length) parts.push(`已选 ${bState.selected.length} 块`);
       if (bState.randomSlots.length) parts.push(`${bState.randomSlots.length} 槽随机`);
+      const loraCnt = bState.selected.filter((id) => {
+        const b = bState.blockMap.get(id);
+        return b && b.lora && Number(b.lora_str || 0) > 0;
+      }).length;
+      if (loraCnt) parts.push(`⚡${loraCnt} LoRA`);
       if (bState.extraPos.trim()) parts.push('含补充词');
       return parts.length ? `积木模式 · ${parts.join(' · ')}` : '积木模式 · 请点选积木';
     },
@@ -868,6 +1087,8 @@
       if (!bState.selected.length && !bState.randomSlots.length && !bState.extraPos.trim()) {
         return '积木模式下请至少点选 1 块积木、开启 1 个「每张随机」槽位或填写补充正向词';
       }
+      const loraErrs = getActiveLoraErrors();
+      if (loraErrs.length) return loraErrs[0];
       if (!bState.allowConflicts) {
         const confs = getActiveConflicts();
         if (confs.length) {
@@ -881,6 +1102,7 @@
   function init() {
     bindEvents();
     loadBlocks(false);
+    loadAvailableLoras();
   }
 
   if (document.readyState === 'loading') {

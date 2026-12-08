@@ -1980,12 +1980,16 @@
   }
 
   window.StudioAppBridge = {
-    getContext: () => ({
-      selectedChars: [...state.selectedChars],
-      sfw: state.sfw,
-      body: state.body,
-      drop: state.drop,
-    }),
+    getContext: () => {
+      const cmap = new Map((state.meta.chars || []).map((c) => [c.key, c]));
+      return {
+        selectedChars: [...state.selectedChars],
+        selectedCharObjs: state.selectedChars.map((k) => cmap.get(k)).filter(Boolean),
+        sfw: state.sfw,
+        body: state.body,
+        drop: state.drop,
+      };
+    },
     onBlocksChanged: () => {
       if (state.themeMode === 'blocks') {
         $('themeSelectedSummary').textContent = window.StudioBlocks?.getSummaryText?.() || '积木拼装模式';

@@ -17,7 +17,7 @@
 
 ## 快速安装（Windows 安装包 — 推荐）
 
-1. 前往 [**GitHub Releases**](https://github.com/Ghost1827/comfyui-batch-studio/releases/latest) 下载最新 **`ComfyUI-Batch-Studio-Setup-v1.1.0.exe`**（默认免管理员权限安装，无需预装 Python）。
+1. 前往 [**GitHub Releases**](https://github.com/Ghost1827/comfyui-batch-studio/releases/latest) 下载最新 **`ComfyUI-Batch-Studio-Setup-v1.2.0.exe`**（默认免管理员权限安装，无需预装 Python）。
 2. 启动 **ComfyUI Batch Studio**——程序将以无黑框方式常驻 **Windows 系统托盘**，并自动打开暗黑暗房风 Web 控制台 `http://127.0.0.1:8192/`。
 3. 跟随 **30 秒首次配置向导** 完成初始化：
    - 核对本机 ComfyUI 地址（默认 `http://127.0.0.1:8188`），点击 **「一键探测模型」** 自动读取本机已安装的底模、VAE 与 LoRA；
@@ -30,9 +30,10 @@
 
 ## 核心特性
 
-- **防冲突提示词积木工坊与积木包生态（`v1.1.0`，`studio/blocks.py`）**
+- **防冲突提示词积木工坊与积木包生态（`v1.2.0`，`studio/blocks.py`）**
   - **8 槽位可视化点选拼装**：单选互斥槽（景别构图 / 主姿态 / 服装风格 / 场景环境 / 画风质感）+ 限额多选槽（光影氛围 ≤2 / 表情神态 ≤2 / 道具细节 ≤3），内置 **72 块精选 SFW 积木**，并附自由补充框与实时提示词预览。
-  - **双层防冲突引擎**：结合 **8 条标准语义互斥轴**（`env:*` / `time:*` / `weather:*` / `light:*` / `posture:*` / `scope:*` / `mood:*` / `color:*`）、**独占资源标签**（`res:both_hands` / `res:one_hand_busy` 等）与双向显式 ID 规则——默认软锁置灰冲突按钮并给出悬停冲突原因，同时保留「允许冲突」老手开关。
+  - **积木可选绑定 LoRA（`⚡` 徽标与护栏）**：单块积木支持可选 `lora` / `lora_str`（100% 向后兼容旧积木包）；角色 LoRA 始终保底占第 1 槽、总槽位硬上限 **3 槽**（`🎲 每张随机` 自动避开超槽积木）、总权重超 `2.2` 时优先保角色权重并按比例衰减积木 LoRA、实时预览区展示完整 LoRA 槽位与缺件告警、「存为自定义主题」一并保留积木 LoRA。
+  - **双层防冲突引擎**：结合 **8 条标准语义互斥轴**（`env:*` / `time:*` / `weather:*` / `light:*` / `posture:*` / `scope:*` / `mood:*` / `color:*`，亦支持自定义 `axis:value` 扩展轴）、**独占资源标签**（`res:both_hands` / `res:one_hand_busy` 等）与双向显式 ID 规则——默认软锁置灰冲突按钮并给出悬停冲突原因，同时保留「允许冲突」老手开关。
   - **防古神底座 + 换装零混穿**：可开关的「防古神安全底座」自动注入质量前置与防多手/畸形负面词，并按积木 `neg_off` 自动解除风格冲突负面（如黑白水墨自动移除 `monochrome`）；角色预设拆分为 `look`（发色瞳色）与 `outfit`（默认服装），点选服装积木时自动替换默认服装而不丢角色特征。
   - **单槽 `🎲 每张随机` 批量连拍与一键存为主题**：锁死景别/场景同时让姿态或表情每张自动避冲突随机抽取，拼好的组合可一键保存为自定义主题长期复用。
   - **独立积木包生态 + AI 规则书**：支持在网页端一键导入 / 在线校验 / 启停 / 导出 / 删除 `block_packs/*.json` 分包。配套 [**《积木包格式规范》**](./docs/BLOCK_PACK_SPEC_zh-CN.md) 与 [**《AI 冲突判定与词包转写规则书》**](./docs/AI_BLOCK_PACK_GUIDE_zh-CN.md)（内含可直接发给任意 AI 的 Prompt 模板，一键把新词包转成防冲突 JSON 导入）。

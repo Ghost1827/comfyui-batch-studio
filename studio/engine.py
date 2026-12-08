@@ -17,6 +17,7 @@ from typing import Any, Callable
 from .blocks import (
     compile_block_prompt,
     evaluate_selection_conflicts,
+    resolve_block_lora_slots,
     roll_compatible_blocks,
 )
 
@@ -172,13 +173,19 @@ def plan_jobs(
 
         jobs = []
         cap_scaled = 0
+        locked_objs = [block_map[bid] for bid in selected_ids if bid in block_map]
+        for ck in char_keys:
+            chk = resolve_block_lora_slots(chars_map[ck] or {}, locked_objs)
+            if chk["errors"]:
+                raise ValueError(chk["errors"][0])
+
         for idx in range(count):
             ck = char_keys[idx % len(char_keys)]
             ch = chars_map[ck] or {}
             char_body = body_override or ("sfw" if sfw_only and "sfw" in bodies_map else str(ch.get("body") or "standard"))
             bp = bodies_map.get(char_body) or {}
 
-            chosen_ids, rolled_map = roll_compatible_blocks(selected_ids, random_slots, block_map, rng)
+            chosen_ids, rolled_map = roll_compatible_blocks(selected_ids, random_slots, block_map, rng, char_obj=ch)
             chosen_objs = [block_map[bid] for bid in chosen_ids if bid in block_map]
 
             compiled = compile_block_prompt(
@@ -192,19 +199,12 @@ def plan_jobs(
                 drops=drops,
                 sfw_only=sfw_only,
             )
-
-            slots_list: list[dict[str, Any]] = []
-            char_lora = str(ch.get("lora") or "").strip()
-            char_str = float(ch.get("str") or 0.0)
-            if char_lora and char_str > 0:
-                slots_list.append({"name": char_lora, "str": round(char_str, 3), "role": "char"})
-
-            total_str = sum(float(s["str"]) for s in slots_list)
-            if total_str > LORA_TOTAL_CAP and total_str > 0:
-                scale = LORA_TOTAL_CAP / total_str
-                for s in slots_list:
-                    s["str"] = round(float(s["str"]) * scale, 3)
+            if compiled["lora_errors"]:
+                raise ValueError(compiled["lora_errors"][0])
+            if compiled["lora_scaled"]:
                 cap_scaled += 1
+
+            slots_list = [{"name": s["name"], "str": s["str"]} for s in compiled["lora_slots"]]
 
             scene_lbl = next((b.get("label") or b["id"] for b in chosen_objs if b.get("slot") == "scene"), "blocks")
             job_seed = (base_seed + idx) if base_seed >= 0 else -1
@@ -232,12 +232,12 @@ def plan_jobs(
                     "scheduler": scheduler,
                     "hires_denoise": round(eff_denoise, 3),
                     "skip_hires": skip_hires,
-                    "slots": [{"name": s["name"], "str": s["str"]} for s in slots_list],
+                    "slots": slots_list,
                 }
             )
 
         if cap_scaled > 0:
-            warnings.append(f"提示：有 {cap_scaled} 条作业 LoRA 权重合计超过 {LORA_TOTAL_CAP}，已按比例自动衰减防止过拟合。")
+            warnings.append(f"提示：有 {cap_scaled} 条作业 LoRA 权重合计超过 {LORA_TOTAL_CAP}，已优先保住角色 LoRA 权重并按比例衰减积木 LoRA。")
         if eff_cfg >= 6.5:
             warnings.append(f"警告：当前 CFG={eff_cfg:g} 偏高（SDXL/Illustrious 建议 5.0–6.0 以免画面过烤）。")
         return jobs, warnings
@@ -337,7 +337,7 @@ def plan_jobs(
         if char_lora and char_str > 0:
             slots.append({"name": char_lora, "str": round(char_str, 3), "role": "char"})
 
-        if not sfw_only:
+        if not sfw_only or bool(th.get("sfw", False)):
             act_lora = str(th.get("action_lora") or "").strip()
             act_str = float(th.get("action_str") or 0.6)
             if act_lora:

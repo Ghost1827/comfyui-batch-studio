@@ -1,4 +1,4 @@
-"""Unit & HTTP integration tests for ComfyUI Batch Studio v1.1.0."""
+"""Unit & HTTP integration tests for ComfyUI Batch Studio v1.2.0."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from studio.blocks import (
     check_pair_conflict,
     compile_block_prompt,
     evaluate_selection_conflicts,
+    resolve_block_lora_slots,
     roll_compatible_blocks,
     validate_block_pack,
 )
@@ -480,6 +481,124 @@ class TestStudioCore(unittest.TestCase):
             finally:
                 httpd.shutdown()
                 httpd.server_close()
+
+    def test_block_lora_slots_cap_char_priority_ban_and_a1111_validator(self) -> None:
+        # 1. Validator catches A1111 <lora:...> in pos + missing LoRA file
+        pack = {
+            "schema_version": 1,
+            "pack_id": "style_lora_pack",
+            "name": "风格 LoRA 测试包",
+            "blocks": [
+                {
+                    "id": "sl_style_a",
+                    "slot": "style",
+                    "label": "水彩风",
+                    "pos": "watercolor, <lora:bad_inline:0.8>",
+                    "lora": "style_a.safetensors",
+                    "lora_str": 0.9,
+                },
+                {
+                    "id": "sl_light_b",
+                    "slot": "lighting",
+                    "label": "丁达尔强化",
+                    "pos": "god rays",
+                    "lora": "light_b.safetensors",
+                    "lora_str": 0.9,
+                },
+                {
+                    "id": "sl_prop_c",
+                    "slot": "props",
+                    "label": "缺失LoRA道具",
+                    "pos": "magic orb",
+                    "lora": "missing_orb.safetensors",
+                    "lora_str": 0.7,
+                },
+            ],
+        }
+        vres = validate_block_pack(pack, available_loras=["style_a.safetensors", "light_b.safetensors"])
+        self.assertTrue(vres["ok"])
+        self.assertEqual(vres["stats"]["lora_block_count"], 3)
+        self.assertTrue(any("A1111" in w for w in vres["warnings"]))
+        self.assertTrue(any("missing_orb.safetensors" in w for w in vres["warnings"]))
+
+        # 2. Char LoRA priority + <= 2.2 attenuation (char 0.95 stays 0.95, blocks 0.9 + 0.9 scale to 1.25)
+        ch = {"key": "hero", "cn": "测试角色", "lora": "hero_char.safetensors", "str": 0.95, "ban_action": ["forbidden"]}
+        b1 = {"id": "sl_style_a", "slot": "style", "label": "水彩风", "pos": "watercolor", "lora": "style_a.safetensors", "lora_str": 0.9}
+        b2 = {"id": "sl_light_b", "slot": "lighting", "label": "丁达尔强化", "pos": "god rays", "lora": "light_b.safetensors", "lora_str": 0.9}
+        b3 = {"id": "sl_prop_c", "slot": "props", "label": "道具3", "pos": "orb", "lora": "orb.safetensors", "lora_str": 0.6}
+        b_ban = {"id": "sl_ban", "slot": "pose", "label": "禁用动作", "pos": "pose", "lora": "forbidden_act.safetensors", "lora_str": 0.7}
+
+        info = resolve_block_lora_slots(ch, [b1, b2], available_loras=["hero_char.safetensors", "style_a.safetensors"])
+        self.assertEqual(len(info["slots"]), 3)
+        self.assertTrue(info["scaled"])
+        self.assertEqual(info["slots"][0]["str"], 0.95)  # char preserved!
+        self.assertFalse(info["slots"][0]["scaled"])
+        self.assertTrue(info["slots"][1]["scaled"])
+        self.assertLessEqual(info["total_str"], 2.201)
+        by_name = {s["name"]: s for s in info["slots"]}
+        self.assertTrue(by_name["light_b.safetensors"]["missing"])  # light_b missing from available_loras
+        self.assertFalse(by_name["style_a.safetensors"]["missing"])
+
+        # 3. 3-slot overflow & ban_action error
+        over = resolve_block_lora_slots(ch, [b1, b2, b3])
+        self.assertGreaterEqual(len(over["errors"]), 1)
+        self.assertEqual(len(over["slots"]), 3)
+
+        banned = resolve_block_lora_slots(ch, [b_ban])
+        self.assertGreaterEqual(len(banned["errors"]), 1)
+
+        # 4. Random slot rolling automatically skips LoRA blocks that would exceed 3 slots
+        bmap = {
+            "sl_style_a": b1,
+            "sl_light_b": b2,
+            "sl_prop_c": b3,
+            "sl_prop_free": {"id": "sl_prop_free", "slot": "props", "label": "无LoRA花瓣", "pos": "petals", "lora": "", "lora_str": 0.0},
+        }
+        chosen, rolled = roll_compatible_blocks(["sl_style_a", "sl_light_b"], ["props"], bmap, random.Random(7), char_obj=ch)
+        self.assertEqual(rolled.get("props"), "sl_prop_free")
+        self.assertNotIn("sl_prop_c", chosen)
+
+    def test_block_lora_saved_to_custom_theme_and_engine_plan(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            cm = ConfigManager(tdp / "config.json")
+            ps = PresetStore(cm, tdp / "presets" / "presets.json")
+            ps.upsert_character(
+                {
+                    "key": "hero_lora",
+                    "cn": "角色LoRA测试",
+                    "lora": "hero.safetensors",
+                    "str": 0.9,
+                    "trig": "hero",
+                    "look": "black hair",
+                    "outfit": "jacket",
+                    "body": "standard",
+                }
+            )
+            ps.upsert_theme(
+                {
+                    "key": "custom_watercolor_theme",
+                    "cn": "水彩风格自定义主题",
+                    "pos": "upper body, watercolor",
+                    "sfw": True,
+                    "action_lora": "watercolor_il.safetensors",
+                    "action_str": 0.7,
+                }
+            )
+            jobs, _ = plan_jobs(
+                {
+                    "chars": ["hero_lora"],
+                    "themes": ["custom_watercolor_theme"],
+                    "count": 1,
+                    "sfw": True,
+                },
+                ps.get_raw(),
+                cm.get(),
+                rng=random.Random(1),
+            )
+            self.assertEqual(len(jobs[0]["slots"]), 2)
+            self.assertEqual(jobs[0]["slots"][0]["name"], "hero.safetensors")
+            self.assertEqual(jobs[0]["slots"][1]["name"], "watercolor_il.safetensors")
 
 
 if __name__ == "__main__":

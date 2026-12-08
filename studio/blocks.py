@@ -1,4 +1,4 @@
-"""Anti-conflict Prompt Block store, dual-layer conflict engine, and pack validator."""
+"""Anti-conflict Prompt Block store, dual-layer conflict engine, LoRA slot guard & pack validator."""
 
 from __future__ import annotations
 
@@ -17,9 +17,14 @@ from .paths import get_data_root, get_default_blocks_path
 BLOCK_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 PACK_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
 EXCL_TAG_RE = re.compile(r"^[a-z][a-z0-9_]{0,23}:[a-z][a-z0-9_]{0,31}$")
+A1111_LORA_RE = re.compile(r"<lora:[^>]+>", re.IGNORECASE)
 
 CUSTOM_PACK_ID = "_custom"
 STATE_FILENAME = "_state.json"
+
+MAX_LORA_SLOTS = 3
+LORA_TOTAL_CAP = 2.2
+DEFAULT_BLOCK_LORA_STR = 0.6
 
 SLOTS: list[dict[str, Any]] = [
     {
@@ -153,6 +158,171 @@ STANDARD_UNIQUE_TAGS: dict[str, str] = {
 }
 
 
+def _build_lora_lookup(available_loras: list[str] | set[str] | None) -> set[str] | None:
+    if available_loras is None:
+        return None
+    lookup: set[str] = set()
+    for item in available_loras:
+        s = str(item or "").strip()
+        if not s:
+            continue
+        norm = s.replace("/", "\\").lower()
+        lookup.add(norm)
+        lookup.add(Path(norm).name)
+    return lookup
+
+
+def _is_lora_available(lora_name: str, lookup: set[str] | None) -> bool:
+    if lookup is None or not lora_name:
+        return True
+    norm = lora_name.replace("/", "\\").strip().lower()
+    return norm in lookup or Path(norm).name in lookup
+
+
+def is_block_banned_for_char(blk: dict[str, Any], char_obj: dict[str, Any] | None) -> str | None:
+    """Return matched ban_action token if char_obj bans this block's LoRA or pos tags."""
+    if not char_obj:
+        return None
+    bans = [str(b).strip() for b in (char_obj.get("ban_action") or []) if str(b).strip()]
+    if not bans:
+        return None
+    lora_low = str(blk.get("lora") or "").lower()
+    pos_low = str(blk.get("pos") or "").lower()
+    for b in bans:
+        bl = b.lower()
+        if (lora_low and bl in lora_low) or (pos_low and bl in pos_low):
+            return b
+    return None
+
+
+def resolve_block_lora_slots(
+    char_obj: dict[str, Any] | None,
+    chosen_blocks: list[dict[str, Any]],
+    *,
+    available_loras: list[str] | set[str] | None = None,
+    max_slots: int = MAX_LORA_SLOTS,
+    total_cap: float = LORA_TOTAL_CAP,
+) -> dict[str, Any]:
+    """Assemble final LoRA slots (char guaranteed Slot 1, <=3 slots, <=2.2 cap prioritizing char, ban_action & missing checks)."""
+    lookup = _build_lora_lookup(available_loras)
+    slots: list[dict[str, Any]] = []
+    seen_norm: dict[str, int] = {}
+    warnings: list[str] = []
+    errors: list[str] = []
+    overflow_blocks: list[dict[str, Any]] = []
+    banned_blocks: list[dict[str, Any]] = []
+
+    ch = char_obj or {}
+    char_lora = str(ch.get("lora") or "").strip()
+    char_str = float(ch.get("str") or 0.0)
+    if char_lora and char_str > 0:
+        norm = char_lora.replace("/", "\\").lower()
+        seen_norm[norm] = 0
+        missing = not _is_lora_available(char_lora, lookup)
+        slots.append(
+            {
+                "name": char_lora,
+                "str": round(char_str, 3),
+                "orig_str": round(char_str, 3),
+                "role": "char",
+                "source": str(ch.get("cn") or ch.get("key") or "角色"),
+                "missing": missing,
+                "scaled": False,
+            }
+        )
+        if missing:
+            warnings.append(f"角色 LoRA 文件在 ComfyUI 中未找到：{char_lora}")
+
+    ordered = sorted(
+        chosen_blocks,
+        key=lambda b: (SLOT_MAP.get(str(b.get("slot") or ""), {}).get("order", 99), str(b.get("id") or "")),
+    )
+
+    for blk in ordered:
+        b_lora = str(blk.get("lora") or "").strip()
+        b_str = float(blk.get("lora_str") if blk.get("lora_str") is not None else (DEFAULT_BLOCK_LORA_STR if b_lora else 0.0))
+        if not b_lora or b_str <= 0:
+            continue
+
+        ban_hit = is_block_banned_for_char(blk, ch)
+        if ban_hit:
+            banned_blocks.append({"id": blk["id"], "label": blk.get("label") or blk["id"], "lora": b_lora, "ban": ban_hit})
+            errors.append(
+                f"角色「{ch.get('cn') or ch.get('key') or '当前角色'}」的 ban_action({ban_hit}) 禁用积木「{blk.get('label') or blk['id']}」的 LoRA ({b_lora})。"
+            )
+            continue
+
+        norm = b_lora.replace("/", "\\").lower()
+        if norm in seen_norm:
+            exist_idx = seen_norm[norm]
+            if exist_idx > 0 and b_str > slots[exist_idx]["str"]:
+                slots[exist_idx]["str"] = round(b_str, 3)
+                slots[exist_idx]["orig_str"] = round(b_str, 3)
+            continue
+
+        if len(slots) >= max_slots:
+            overflow_blocks.append({"id": blk["id"], "label": blk.get("label") or blk["id"], "lora": b_lora, "str": round(b_str, 3)})
+            errors.append(
+                f"LoRA 槽位超过上限 {max_slots} 槽：角色已保底占槽，无法再挂载积木「{blk.get('label') or blk['id']}」({b_lora})。"
+            )
+            continue
+
+        seen_norm[norm] = len(slots)
+        missing = not _is_lora_available(b_lora, lookup)
+        slots.append(
+            {
+                "name": b_lora,
+                "str": round(b_str, 3),
+                "orig_str": round(b_str, 3),
+                "role": "block",
+                "block_id": blk["id"],
+                "source": str(blk.get("label") or blk["id"]),
+                "missing": missing,
+                "scaled": False,
+            }
+        )
+        if missing:
+            warnings.append(f"积木「{blk.get('label') or blk['id']}」绑定的 LoRA 文件在 ComfyUI 中未找到：{b_lora}")
+
+    raw_total = round(sum(float(s["str"]) for s in slots), 3)
+    scaled = False
+    if raw_total > total_cap and slots:
+        scaled = True
+        char_slots = [s for s in slots if s["role"] == "char"]
+        blk_slots = [s for s in slots if s["role"] != "char"]
+        char_sum = sum(float(s["str"]) for s in char_slots)
+        blk_sum = sum(float(s["str"]) for s in blk_slots)
+        if char_slots and blk_slots and char_sum < total_cap and blk_sum > 0:
+            budget = max(0.0, total_cap - char_sum)
+            ratio = budget / blk_sum
+            for s in blk_slots:
+                s["str"] = round(float(s["str"]) * ratio, 3)
+                s["scaled"] = True
+            warnings.append(
+                f"LoRA 总权重 {raw_total:g} 超过上限 {total_cap:g}，已优先保住角色 LoRA 权重（{char_sum:g}）并按比例衰减积木 LoRA 至合计 {round(sum(s['str'] for s in slots), 3):g}。"
+            )
+        else:
+            ratio = total_cap / raw_total
+            for s in slots:
+                s["str"] = round(float(s["str"]) * ratio, 3)
+                s["scaled"] = True
+            warnings.append(
+                f"LoRA 总权重 {raw_total:g} 超过上限 {total_cap:g}，已按比例衰减至 {round(sum(s['str'] for s in slots), 3):g} 防止过拟合。"
+            )
+
+    final_total = round(sum(float(s["str"]) for s in slots), 3)
+    return {
+        "slots": slots,
+        "total_str": final_total,
+        "raw_total_str": raw_total,
+        "scaled": scaled,
+        "overflow": overflow_blocks,
+        "banned": banned_blocks,
+        "warnings": warnings,
+        "errors": errors,
+    }
+
+
 def _clean_tag_list(parts: list[str], drops: list[str] | None = None) -> tuple[str, list[str]]:
     """Deduplicate comma-separated tags and return (joined_text, removed_tokens)."""
     drop_low = [d.strip().lower() for d in (drops or []) if d and d.strip()]
@@ -201,11 +371,9 @@ def check_pair_conflict(a: dict[str, Any], b: dict[str, Any]) -> str | None:
     if not aid or not bid or aid == bid:
         return None
 
-    # Rule 1: Explicit symmetric ID conflict
     if bid in (a.get("conflicts") or []) or aid in (b.get("conflicts") or []):
         return "显式规则互斥"
 
-    # Rule 2: Standard semantic mutual-exclusion axes (same axis, different value)
     axes_a = _parse_axes(a.get("excl_tags") or [])
     axes_b = _parse_axes(b.get("excl_tags") or [])
     for ax, va in axes_a.items():
@@ -219,7 +387,6 @@ def check_pair_conflict(a: dict[str, Any], b: dict[str, Any]) -> str | None:
                 return f"{ax_cn}冲突（{va_cn} vs {vb_cn}）"
             return f"语义轴冲突（{ax}:{va} vs {ax}:{vb}）"
 
-    # Rule 3: Exclusive resource tags (same unique tag, plus both_hands vs one_hand_busy)
     u_a = {str(x).strip().lower() for x in (a.get("unique_tags") or []) if str(x).strip()}
     u_b = {str(x).strip().lower() for x in (b.get("unique_tags") or []) if str(x).strip()}
     shared = u_a & u_b
@@ -264,21 +431,32 @@ def roll_compatible_blocks(
     random_slots: list[str],
     block_map: dict[str, dict[str, Any]],
     rng: random.Random,
+    *,
+    char_obj: dict[str, Any] | None = None,
+    max_lora_slots: int = MAX_LORA_SLOTS,
 ) -> tuple[list[str], dict[str, str]]:
-    """Starting from locked_ids, roll 1 conflict-free block per slot in random_slots."""
+    """Roll 1 conflict-free block per slot in random_slots, respecting 3-slot LoRA cap & char ban_action."""
     chosen: list[str] = []
     seen: set[str] = set()
+    used_loras: set[str] = set()
+
+    if char_obj and str(char_obj.get("lora") or "").strip() and float(char_obj.get("str") or 0.0) > 0:
+        used_loras.add(str(char_obj["lora"]).replace("/", "\\").strip().lower())
+
     for bid in locked_ids:
         if bid in block_map and bid not in seen:
             chosen.append(bid)
             seen.add(bid)
+            bl = str(block_map[bid].get("lora") or "").strip()
+            bs = float(block_map[bid].get("lora_str") or 0.0)
+            if bl and bs > 0:
+                used_loras.add(bl.replace("/", "\\").lower())
 
     slot_set = {s for s in random_slots if s in SLOT_MAP}
     ordered_random = [s for s in SLOT_ROLL_ORDER if s in slot_set]
     rolled_map: dict[str, str] = {}
 
     for slot_key in ordered_random:
-        # Respect slot cap if user already locked something in that slot
         slot_def = SLOT_MAP[slot_key]
         already_in_slot = [bid for bid in chosen if block_map[bid].get("slot") == slot_key]
         if len(already_in_slot) >= int(slot_def["max_select"]):
@@ -291,16 +469,28 @@ def roll_compatible_blocks(
         ]
         compatible = []
         for cand in candidates:
-            if all(check_pair_conflict(cand, block_map[cid]) is None for cid in chosen):
-                compatible.append(cand)
+            if not all(check_pair_conflict(cand, block_map[cid]) is None for cid in chosen):
+                continue
+            if is_block_banned_for_char(cand, char_obj):
+                continue
+            cl = str(cand.get("lora") or "").strip()
+            cs = float(cand.get("lora_str") or 0.0)
+            if cl and cs > 0:
+                cl_norm = cl.replace("/", "\\").lower()
+                if cl_norm not in used_loras and len(used_loras) >= max_lora_slots:
+                    continue
+            compatible.append(cand)
 
         if compatible:
             pick = rng.choice(compatible)
             chosen.append(pick["id"])
             seen.add(pick["id"])
             rolled_map[slot_key] = pick["id"]
+            pl = str(pick.get("lora") or "").strip()
+            ps = float(pick.get("lora_str") or 0.0)
+            if pl and ps > 0:
+                used_loras.add(pl.replace("/", "\\").lower())
 
-    # Sort chosen by slot order for deterministic, clean prompt ordering
     chosen.sort(key=lambda bid: (SLOT_MAP.get(block_map[bid].get("slot", ""), {}).get("order", 99), bid))
     return chosen, rolled_map
 
@@ -316,8 +506,9 @@ def compile_block_prompt(
     safety_base: bool = True,
     drops: list[str] | None = None,
     sfw_only: bool = False,
+    available_loras: list[str] | set[str] | None = None,
 ) -> dict[str, Any]:
-    """Compile final positive & negative prompts for Block Mode with outfit replacement and neg_off."""
+    """Compile final positive, negative & LoRA slots for Block Mode with outfit replacement and neg_off."""
     quality_prefix = str(presets_raw.get("quality_prefix") or "masterpiece, best quality, highres").strip()
     base_negative = str(presets_raw.get("base_negative") or "lowres, worst quality, bad anatomy, bad hands").strip()
 
@@ -367,15 +558,16 @@ def compile_block_prompt(
         neg_parts.append("nsfw, nude, explicit")
 
     negative, removed_neg = _clean_tag_list(neg_parts, drops=neg_drops)
-
-    # Specifically track which base_negative tokens were stripped by neg_off
     _, removed_by_neg_off = _clean_tag_list([base_negative] if safety_base else [], drops=neg_off_tokens)
+
+    lora_info = resolve_block_lora_slots(char_obj, ordered, available_loras=available_loras)
 
     warnings: list[str] = []
     if not safety_base:
         warnings.append("已关闭「防古神安全底座」：未注入默认质量前置词与防多手/畸形基础负面词。")
     if has_outfit_block and not char_outfit and str(char_obj.get("look") or "").strip():
         warnings.append("当前角色未拆分「默认服装 outfit」字段，若 look 中包含旧衣服词建议在「+ 添加角色」中拆分或通过剔除词去重。")
+    warnings.extend(lora_info["warnings"])
 
     return {
         "prompt": prompt,
@@ -384,6 +576,10 @@ def compile_block_prompt(
         "removed_all_neg": removed_neg,
         "outfit_replaced": outfit_replaced,
         "has_outfit_block": has_outfit_block,
+        "lora_slots": lora_info["slots"],
+        "lora_total_str": lora_info["total_str"],
+        "lora_scaled": lora_info["scaled"],
+        "lora_errors": lora_info["errors"],
         "warnings": warnings,
     }
 
@@ -411,6 +607,24 @@ def _normalize_block(raw: Any, pack_id: str, idx: int) -> tuple[dict[str, Any] |
 
     neg = str(raw.get("neg") or "").strip()
     desc = str(raw.get("desc") or "").strip()
+
+    lora = str(raw.get("lora") or "").strip()
+    if ".." in lora:
+        errors.append(f"blocks[{idx}] ({bid}).lora 含非法路径片段 '..'")
+
+    raw_lstr = raw.get("lora_str")
+    if not lora:
+        lora_str = 0.0
+    elif raw_lstr in (None, ""):
+        lora_str = DEFAULT_BLOCK_LORA_STR
+    else:
+        try:
+            lora_str = float(raw_lstr)
+        except (TypeError, ValueError):
+            errors.append(f"blocks[{idx}] ({bid}).lora_str 必须是数字")
+            lora_str = DEFAULT_BLOCK_LORA_STR
+        if not (0.0 <= lora_str <= 2.0):
+            errors.append(f"blocks[{idx}] ({bid}).lora_str 必须在 0.0 ~ 2.0 之间")
 
     def _str_list(val: Any, field: str) -> list[str]:
         if val is None or val == "":
@@ -449,6 +663,8 @@ def _normalize_block(raw: Any, pack_id: str, idx: int) -> tuple[dict[str, Any] |
             "excl_tags": excl_tags,
             "unique_tags": unique_tags,
             "conflicts": conflicts,
+            "lora": lora,
+            "lora_str": round(lora_str, 3) if lora else 0.0,
             "pack_id": pack_id,
         },
         [],
@@ -459,11 +675,13 @@ def validate_block_pack(
     pack_obj: Any,
     base_negative: str = "",
     existing_ids: set[str] | None = None,
+    available_loras: list[str] | set[str] | None = None,
 ) -> dict[str, Any]:
     """Validate a block pack JSON object and return structured errors, warnings, and stats."""
     errors: list[str] = []
     warnings: list[str] = []
     existing_ids = existing_ids or set()
+    lora_lookup = _build_lora_lookup(available_loras)
 
     if not isinstance(pack_obj, dict):
         return {"ok": False, "errors": ["顶层必须是 JSON 对象"], "warnings": [], "stats": {}}
@@ -493,6 +711,7 @@ def validate_block_pack(
     seen_ids: set[str] = set()
     normalized: list[dict[str, Any]] = []
     slot_counts: dict[str, int] = {}
+    lora_count = 0
 
     for idx, rb in enumerate(raw_blocks):
         blk, b_errs = _normalize_block(rb, pack_id or "unnamed", idx)
@@ -508,7 +727,18 @@ def validate_block_pack(
         if bid in existing_ids:
             warnings.append(f"积木 ID '{bid}' 与已加载的其他积木包重名，导入后将覆盖同名 ID。")
 
-        # Smart warning: check if pos tokens collide with base_negative without neg_off
+        # Catch A1111 <lora:xxx:0.8> syntax left in pos
+        a1111_hits = A1111_LORA_RE.findall(blk["pos"])
+        if a1111_hits:
+            warnings.append(
+                f"积木 '{bid}'（{blk['label']}）的 pos 中包含 A1111 语法 '{a1111_hits[0]}'，ComfyUI 不识别且会污染提示词，请拆解写入 lora 与 lora_str 字段！"
+            )
+
+        if blk["lora"]:
+            lora_count += 1
+            if not _is_lora_available(blk["lora"], lora_lookup):
+                warnings.append(f"积木 '{bid}'（{blk['label']}）绑定的 LoRA 文件在当前 ComfyUI 中未找到：{blk['lora']}")
+
         neg_off_low = {t.lower() for t in blk["neg_off"]}
         pos_tokens = [t.strip().lower() for t in blk["pos"].split(",") if t.strip()]
         for pt in pos_tokens:
@@ -517,7 +747,6 @@ def validate_block_pack(
                     f"积木 '{bid}'（{blk['label']}）的正向词 '{pt}' 命中基础负面词，建议在 neg_off 中加入 '{pt}' 防画面打架。"
                 )
 
-        # Smart warning: check unrecognized custom excl_tags axes
         for et in blk["excl_tags"]:
             ax, val = et.split(":", 1)
             if ax not in STANDARD_AXES:
@@ -534,6 +763,13 @@ def validate_block_pack(
             if cid not in all_known:
                 warnings.append(f"积木 '{blk['id']}' 的显式冲突目标 '{cid}' 当前未加载（若为可选包 ID 可忽略）。")
 
+    def _export_block(b: dict[str, Any]) -> dict[str, Any]:
+        out = {k: v for k, v in b.items() if k not in ("pack_id", "lora", "lora_str")}
+        if b.get("lora"):
+            out["lora"] = b["lora"]
+            out["lora_str"] = b["lora_str"]
+        return out
+
     return {
         "ok": len(errors) == 0,
         "errors": errors,
@@ -542,6 +778,7 @@ def validate_block_pack(
             "pack_id": pack_id,
             "name": name,
             "block_count": len(normalized),
+            "lora_block_count": lora_count,
             "slots": slot_counts,
         },
         "normalized": {
@@ -552,10 +789,7 @@ def validate_block_pack(
             "author": str(pack_obj.get("author") or "").strip(),
             "version": str(pack_obj.get("version") or "1.0.0").strip(),
             "sfw": bool(pack_obj.get("sfw", True)),
-            "blocks": [
-                {k: v for k, v in b.items() if k != "pack_id"}
-                for b in normalized
-            ],
+            "blocks": [_export_block(b) for b in normalized],
         }
         if len(errors) == 0
         else None,
@@ -671,7 +905,6 @@ class BlockStore:
                     if pk:
                         loaded_packs.append(pk)
 
-            # Merge active blocks in pack order (later packs override duplicate IDs)
             block_map: dict[str, dict[str, Any]] = {}
             packs_meta: list[dict[str, Any]] = []
             for pk in loaded_packs:
@@ -695,7 +928,6 @@ class BlockStore:
                     for blk in pk["blocks"]:
                         block_map[blk["id"]] = dict(blk)
 
-            # Make explicit conflicts symmetric in memory for fast O(1) lookup
             for bid, blk in block_map.items():
                 for cid in list(blk.get("conflicts") or []):
                     other = block_map.get(cid)
@@ -710,6 +942,8 @@ class BlockStore:
             catalog = {
                 "updated_at": int(time.time() * 1000),
                 "packs_dir": str(self.packs_dir),
+                "max_lora_slots": MAX_LORA_SLOTS,
+                "lora_total_cap": LORA_TOTAL_CAP,
                 "slots": SLOTS,
                 "axes": STANDARD_AXES,
                 "unique_tags": STANDARD_UNIQUE_TAGS,
@@ -725,22 +959,28 @@ class BlockStore:
         cat = self.get_catalog(refresh=refresh)
         return {k: v for k, v in cat.items() if k != "block_map"}
 
-    def validate_pack(self, pack_obj: Any) -> dict[str, Any]:
-        cat = self.get_catalog()
-        pack_id = str(pack_obj.get("pack_id") or "").strip() if isinstance(pack_obj, dict) else ""
-        other_ids = {
-            b["id"]
-            for b in cat["blocks"]
-            if b.get("pack_id") != pack_id
-        }
-        res = validate_block_pack(pack_obj, base_negative=self._base_negative(), existing_ids=other_ids)
-        return {k: v for k, v in res.items() if k != "normalized"}
-
-    def import_pack(self, pack_obj: Any) -> dict[str, Any]:
+    def validate_pack(self, pack_obj: Any, available_loras: list[str] | None = None) -> dict[str, Any]:
         cat = self.get_catalog()
         pack_id = str(pack_obj.get("pack_id") or "").strip() if isinstance(pack_obj, dict) else ""
         other_ids = {b["id"] for b in cat["blocks"] if b.get("pack_id") != pack_id}
-        res = validate_block_pack(pack_obj, base_negative=self._base_negative(), existing_ids=other_ids)
+        res = validate_block_pack(
+            pack_obj,
+            base_negative=self._base_negative(),
+            existing_ids=other_ids,
+            available_loras=available_loras if available_loras else None,
+        )
+        return {k: v for k, v in res.items() if k != "normalized"}
+
+    def import_pack(self, pack_obj: Any, available_loras: list[str] | None = None) -> dict[str, Any]:
+        cat = self.get_catalog()
+        pack_id = str(pack_obj.get("pack_id") or "").strip() if isinstance(pack_obj, dict) else ""
+        other_ids = {b["id"] for b in cat["blocks"] if b.get("pack_id") != pack_id}
+        res = validate_block_pack(
+            pack_obj,
+            base_negative=self._base_negative(),
+            existing_ids=other_ids,
+            available_loras=available_loras if available_loras else None,
+        )
         if not res["ok"] or not res["normalized"]:
             raise ValueError("积木包校验失败：" + "；".join(res["errors"][:5]))
 
@@ -752,7 +992,6 @@ class BlockStore:
             tmp = dest.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(norm, ensure_ascii=False, indent=2), encoding="utf-8")
             os.replace(tmp, dest)
-            # Auto-enable on import
             st = self._read_state_unlocked()
             dis = [x for x in st["disabled_packs"] if x != pid]
             self._write_state_unlocked(dis)
@@ -822,12 +1061,17 @@ class BlockStore:
             "excl_tags": payload.get("excl_tags", []),
             "unique_tags": payload.get("unique_tags", []),
             "conflicts": payload.get("conflicts", []),
+            "lora": payload.get("lora", ""),
+            "lora_str": payload.get("lora_str", DEFAULT_BLOCK_LORA_STR),
         }
         norm_blk, errs = _normalize_block(blk_in, CUSTOM_PACK_ID, 0)
         if errs or not norm_blk:
             raise ValueError("自定义积木校验失败：" + "；".join(errs))
 
-        clean_blk = {k: v for k, v in norm_blk.items() if k != "pack_id"}
+        clean_blk = {k: v for k, v in norm_blk.items() if k not in ("pack_id", "lora", "lora_str")}
+        if norm_blk.get("lora"):
+            clean_blk["lora"] = norm_blk["lora"]
+            clean_blk["lora_str"] = norm_blk["lora_str"]
         with self._lock:
             if self.custom_path.is_file():
                 try:

@@ -241,6 +241,15 @@ class PresetStore:
         scenes = [str(x).strip() for x in (payload.get("scenes") or []) if str(x).strip()]
         neg_off = [str(x).strip() for x in (payload.get("neg_off") or []) if str(x).strip()]
         replace_outfit = bool(payload.get("replace_outfit", False))
+        action_lora = str(payload.get("action_lora") or "").strip()
+        action_str = float(payload.get("action_str") or (0.6 if action_lora else 0.0))
+        extra_lora = str(payload.get("extra_lora") or "").strip()
+        extra_str = float(payload.get("extra_str") or (0.6 if extra_lora else 0.0))
+
+        if action_lora and not (0.0 <= action_str <= 2.0):
+            raise ValueError("主题 LoRA 权重必须在 0.0 ~ 2.0 之间")
+        if extra_lora and not (0.0 <= extra_str <= 2.0):
+            raise ValueError("主题附加 LoRA 权重必须在 0.0 ~ 2.0 之间")
 
         if not (pos or poses or faces or scenes):
             raise ValueError("主题至少需要包含一组正向词、姿态、表情或场景内容")
@@ -262,6 +271,12 @@ class PresetStore:
                 entry["neg_off"] = neg_off
             if replace_outfit:
                 entry["replace_outfit"] = True
+            if action_lora and action_str > 0:
+                entry["action_lora"] = action_lora
+                entry["action_str"] = round(action_str, 3)
+            if extra_lora and extra_str > 0:
+                entry["extra_lora"] = extra_lora
+                entry["extra_str"] = round(extra_str, 3)
             raw["themes"][key] = entry
             self._write_raw_unlocked(raw)
         return self.get(refresh=True)

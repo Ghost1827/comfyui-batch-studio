@@ -309,7 +309,7 @@
     $('gLightbox').hidden = false;
     $('gLbImg').src = it.full_url;
     $('gLbTitle').textContent = it.name;
-    $('gLbFolder').textContent = `${it.root === 'out' ? 'E:\\AI\\out' : 'F:\\AI-Output'} / ${it.folder}`;
+    $('gLbFolder').textContent = `${it.root === 'out' ? 'Output' : 'Archive'} / ${it.folder}`;
     $('gLbCounter').textContent = `${idx + 1} / ${state.items.length}`;
     $('btnLbDownload').href = it.download_url;
     $('btnLbDownload').setAttribute('download', it.name);

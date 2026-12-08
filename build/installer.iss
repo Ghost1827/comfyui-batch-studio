@@ -1,5 +1,5 @@
 #define MyAppName "ComfyUI Batch Studio"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "Ghost1827"
 #define MyAppURL "https://github.com/Ghost1827/comfyui-batch-studio"
 #define MyAppExeName "ComfyUI-Batch-Studio.exe"

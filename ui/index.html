@@ -217,6 +217,10 @@
                 <span class="block-preview-tag neg">NEG</span>
                 <div class="block-preview-text neg" id="blockPreviewNeg">—</div>
               </div>
+              <div class="block-preview-row" id="blockPreviewLoraRow">
+                <span class="block-preview-tag lora">LoRA</span>
+                <div class="block-preview-loras" id="blockPreviewLoras">—</div>
+              </div>
               <div class="block-preview-removed" id="blockPreviewRemoved" hidden></div>
               <div class="block-preview-warns" id="blockPreviewWarns" hidden></div>
             </div>
@@ -807,8 +811,20 @@
           <input type="text" class="text-input" id="cbIdInput" placeholder="如: custom_sakura_glance" />
         </div>
         <div class="setup-row">
-          <label class="setup-label" for="cbPosInput">正向提示词（pos）*</label>
+          <label class="setup-label" for="cbPosInput">正向提示词（pos，切勿写入 &lt;lora:xxx:0.8&gt; 语法）*</label>
           <input type="text" class="text-input" id="cbPosInput" placeholder="如: under cherry blossom tree, looking back softly" />
+        </div>
+        <div class="setup-grid-2">
+          <div class="setup-row">
+            <label class="setup-label" for="cbLoraSelect">可选绑定 LoRA（自动挂载至第 2/3 槽）</label>
+            <select class="select-input" id="cbLoraSelect">
+              <option value="">不绑定 LoRA</option>
+            </select>
+          </div>
+          <div class="setup-row">
+            <label class="setup-label" for="cbLoraStrInput">LoRA 权重（0.0 ~ 2.0）</label>
+            <input type="number" class="text-input" id="cbLoraStrInput" min="0" max="2" step="0.05" value="0.6" />
+          </div>
         </div>
         <div class="setup-grid-2">
           <div class="setup-row">

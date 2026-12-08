@@ -17,7 +17,7 @@ A lightweight, modular **local + Google Colab hybrid batch image-generation stud
 
 ## Install (Windows One-Click Installer — Recommended)
 
-1. Download **`ComfyUI-Batch-Studio-Setup-v1.1.0.exe`** from [**GitHub Releases**](https://github.com/Ghost1827/comfyui-batch-studio/releases/latest) (no Python installation or admin privileges required by default).
+1. Download **`ComfyUI-Batch-Studio-Setup-v1.2.0.exe`** from [**GitHub Releases**](https://github.com/Ghost1827/comfyui-batch-studio/releases/latest) (no Python installation or admin privileges required by default).
 2. Launch **ComfyUI Batch Studio** — it runs silently in the **Windows System Tray** and opens the darkroom Web Console at `http://127.0.0.1:8192/`.
 3. Complete the **30-second First-Run Setup Wizard**:
    - Point to your running ComfyUI URL (default `http://127.0.0.1:8188`) and click **Probe Models** to auto-detect your installed Checkpoints, VAEs, and LoRAs;
@@ -30,9 +30,10 @@ A lightweight, modular **local + Google Colab hybrid batch image-generation stud
 
 ## Key Features
 
-- **Anti-Conflict Prompt Block Builder & Pack Ecosystem (`v1.1.0`, `studio/blocks.py`)**
+- **Anti-Conflict Prompt Block Builder & Pack Ecosystem (`v1.2.0`, `studio/blocks.py`)**
   - Click-to-assemble **8 structured slots** (mutually-exclusive single-select: Framing, Pose, Outfit, Scene, Art Style; capped multi-select: Lighting ≤2, Expression ≤2, Props ≤3) with **72 curated SFW starter blocks**.
-  - **Dual-Layer Conflict Engine**: combines **8 standard semantic exclusion axes** (`env:*`, `time:*`, `weather:*`, `light:*`, `posture:*`, `scope:*`, `mood:*`, `color:*`), **exclusive resource tags** (`res:both_hands`, `res:one_hand_busy`, etc.), and symmetric explicit ID rules — soft-locking conflicting chips with instant tooltips plus a power-user override switch.
+  - **Optional LoRA Binding on Blocks (`⚡` Badge & Guardrails)**: any block can bind an optional `lora` + `lora_str` (100% backward-compatible). Character LoRA always reserves Slot 1, total LoRAs are hard-capped at **3 slots** (including `🎲 Random` rolling), total weight `> 2.2` automatically scales block LoRAs while prioritizing character weight, live preview shows every LoRA slot + missing-file warnings, and **Save as Custom Theme** preserves bound LoRAs.
+  - **Dual-Layer Conflict Engine**: combines **8 standard semantic exclusion axes** (`env:*`, `time:*`, `weather:*`, `light:*`, `posture:*`, `scope:*`, `mood:*`, `color:*`, plus custom `axis:value` extensions), **exclusive resource tags** (`res:both_hands`, `res:one_hand_busy`, etc.), and symmetric explicit ID rules — soft-locking conflicting chips with instant tooltips plus a power-user override switch.
   - **Anti-Collapse Guard & Smart Outfit Replacement**: toggleable Safety Base (quality prefix + anti-deformity negative + automatic `neg_off` stripping for styles like monochrome ink); characters split `look` (hair/eyes) from `outfit`, so picking an Outfit block cleanly replaces clothing without identity clash.
   - **Per-Slot `🎲 Random` Batch Rolling & Save as Theme**: lock your framing/scene while rolling compatible poses/expressions per image, or save any combo as a reusable custom theme.
   - **Drop-In Block Packs & AI Authoring Rulebook**: import/validate/toggle/export modular `block_packs/*.json` packs right in the Web UI. Read the [**Block Pack Spec**](./docs/BLOCK_PACK_SPEC.md) and the [**AI Conflict Judgment & Conversion Guide**](./docs/AI_BLOCK_PACK_GUIDE.md) (with a copy-paste prompt template to let any LLM convert raw word lists into conflict-safe packs).

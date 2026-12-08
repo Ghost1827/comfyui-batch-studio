@@ -49,6 +49,7 @@ from studio.blocks import (
     BlockStore,
     compile_block_prompt,
     evaluate_selection_conflicts,
+    resolve_block_lora_slots,
 )
 from studio.config import ConfigManager
 from studio.engine import BatchEngine, query_comfy_models
@@ -476,6 +477,12 @@ class JobRunner:
                     raise ValueError(
                         f"积木冲突：「{first['a_label']}」与「{first['b_label']}」{first['reason']}（如需强制生成请开启「允许冲突」）"
                     )
+            sel_objs = [bmap[bid] for bid in sel_ids if bid in bmap]
+            char_map = {c["key"]: c for c in meta["chars"]}
+            for ck in chars:
+                lchk = resolve_block_lora_slots(char_map.get(ck), sel_objs)
+                if lchk["errors"]:
+                    raise ValueError(lchk["errors"][0])
             blocks_config = {
                 "selected": sel_ids,
                 "random_slots": rand_slots,
@@ -1566,6 +1573,14 @@ def make_handler(
                     self._send_json(200, block_store.get_public_payload(refresh=refresh))
                     return
 
+                if path == "/api/blocks/loras":
+                    try:
+                        loras = comfy.get_models().get("loras") or []
+                    except Exception:
+                        loras = []
+                    self._send_json(200, {"ok": True, "loras": loras})
+                    return
+
                 if path == "/api/blocks/pack/export":
                     pack_id = qs.get("pack_id", [""])[0]
                     fname, pack_data = block_store.export_pack(pack_id)
@@ -1826,6 +1841,10 @@ def make_handler(
                         if isinstance(drop_raw, list)
                         else [x.strip() for x in str(drop_raw or "").split(",") if x.strip()]
                     )
+                    try:
+                        avail_loras = comfy.get_models().get("loras") or []
+                    except Exception:
+                        avail_loras = []
                     compiled = compile_block_prompt(
                         ch,
                         bp,
@@ -1836,6 +1855,7 @@ def make_handler(
                         safety_base=bool(payload.get("safety_base", True)),
                         drops=drops,
                         sfw_only=sfw_only,
+                        available_loras=avail_loras if avail_loras else None,
                     )
                     self._send_json(200, {"ok": True, "conflicts": confs, **compiled})
                     return
@@ -1843,13 +1863,21 @@ def make_handler(
                 if path == "/api/blocks/validate":
                     payload = self._read_json_body()
                     pack_obj = payload.get("pack", payload) if isinstance(payload, dict) and "pack" in payload else payload
-                    self._send_json(200, block_store.validate_pack(pack_obj))
+                    try:
+                        avail_loras = comfy.get_models().get("loras") or []
+                    except Exception:
+                        avail_loras = []
+                    self._send_json(200, block_store.validate_pack(pack_obj, available_loras=avail_loras if avail_loras else None))
                     return
 
                 if path == "/api/blocks/pack/import":
                     payload = self._read_json_body()
                     pack_obj = payload.get("pack", payload) if isinstance(payload, dict) and "pack" in payload else payload
-                    self._send_json(200, block_store.import_pack(pack_obj))
+                    try:
+                        avail_loras = comfy.get_models().get("loras") or []
+                    except Exception:
+                        avail_loras = []
+                    self._send_json(200, block_store.import_pack(pack_obj, available_loras=avail_loras if avail_loras else None))
                     return
 
                 if path == "/api/blocks/pack/toggle":

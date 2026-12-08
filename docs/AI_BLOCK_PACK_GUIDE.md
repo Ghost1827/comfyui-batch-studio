@@ -70,44 +70,53 @@ lowres, worst quality, low quality, bad quality, bad anatomy, bad hands, extra d
 4. **Prefer Semantic Tags Over Hardcoded IDs**:
    - Express ~90% of conflicts via `excl_tags` and `unique_tags` so your pack interoperates automatically with built-in `core_sfw` and any other user packs.
    - Use explicit `conflicts: [...]` only for pair-specific exceptions not covered by axes.
-5. **Fill `neg_off` & Keep `neg` Minimal**:
-   - Check Dimension 7 for `neg_off`. Leave `neg` empty (`""`) unless suppressing a direct opposite (e.g., `neg: "from below"` on a high-angle shot). Never copy the full `base_negative` into blocks.
-6. **Prefix IDs & Self-Audit**:
+5. **Extract LoRA Syntax (NEVER Leave A1111 `<lora:...>` in `pos`!)**:
+   - > **⚠️ Hard Anti-Pollution Rule**: **NEVER leave A1111/WebUI-style `<lora:xxx:0.8>` syntax inside `pos`!** ComfyUI's `CLIPTextEncode` does not parse `<lora:...>` — leaving it in `pos` fails to load the LoRA and pollutes CLIP tokens.
+   - Whenever a raw prompt contains `<lora:my_style:0.75>` or specifies a `.safetensors` LoRA dependency, strip it completely from `pos` and place it into `"lora": "my_style.safetensors"` and `"lora_str": 0.75` (omit or leave `""` if no LoRA is needed).
+6. **Fill `neg_off` & Keep `neg` Minimal**:
+   - Check Dimension 7 (plus any extra tags in the user's `[Optional: Custom Extra base_negative Reference]` section) for `neg_off`. Leave `neg` empty (`""`) unless suppressing a direct opposite (e.g., `neg: "from below"` on a high-angle shot). Never copy the full `base_negative` into blocks.
+7. **Prefix IDs & Self-Audit**:
    - Choose a unique `pack_id` (not `core_sfw`) and prefix every block `id` with `<pack>_<slot>_`.
-   - Verify: valid JSON, `schema_version == 1`, valid slot keys, unique IDs, no self-conflicts, valid `axis:value` format in `excl_tags`.
+   - Verify: valid JSON, `schema_version == 1`, valid slot keys, unique IDs, no self-conflicts, valid `axis:value` format in `excl_tags`, **zero `<lora:...>` strings left in `pos`**, and `lora_str` in `0.0 ~ 2.0`.
 
 ---
 
 ## 3. Copy-Paste Prompt Template for Any AI
 
-Send this prompt + your raw tag sheet to ChatGPT / Claude / Gemini / DeepSeek:
+Send this prompt + your raw tag sheet (and optional extra `base_negative` list) to ChatGPT / Claude / Gemini / DeepSeek:
 
 ```markdown
-You are a Prompt Block Pack architect for ComfyUI Batch Studio (Schema v1).
+You are a Prompt Block Pack architect for ComfyUI Batch Studio (Schema v1 / v1.2.0+).
 Convert the [RAW WORD LIST] below into a strictly valid, conflict-safe JSON block pack ready for one-click import.
 
 ### Hard Requirements
 1. Output a single valid JSON code block (no extra prose) matching:
    {"schema_version": 1, "pack_id": "<lowercase_snake_id, not core_sfw>", "name": "<Pack Name>", "description": "<Short summary>", "author": "AI-Converted", "version": "1.0.0", "sfw": true, "blocks": [...]}
-2. Every block must contain: id, slot, label, desc, pos, neg, neg_off, excl_tags, unique_tags, conflicts.
+2. Every block must contain: id, slot, label, desc, pos, neg, neg_off, excl_tags, unique_tags, conflicts. If a block depends on a LoRA, also include optional fields lora (filename e.g. "xxx.safetensors") and lora_str (weight 0.0~2.0, default 0.6).
    - id: unique, prefixed with pack_id (e.g., mypack_scene_xxx), matching ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$.
    - slot: one of framing / pose / outfit / scene / lighting / expression / style / props.
    - Strip boilerplate (masterpiece, best quality, 1girl, solo) from pos; never put hair/eye colors in outfit blocks.
+   - [NO A1111 LoRA SYNTAX]: NEVER leave <lora:xxx:0.8> inside pos (ComfyUI ignores it and it pollutes prompts)! Always strip it from pos and split it into lora and lora_str.
    - Keep neg empty "" unless suppressing a direct opposite; never duplicate base_negative.
 3. Annotate conflicts strictly using the 7-Dimension Rulebook:
    - excl_tags (same axis, different value conflicts):
-     * env:indoor | env:outdoor | env:studio
-     * time:day | time:sunset | time:night
-     * weather:clear | weather:rain | weather:snow
-     * light:highkey | light:lowkey
-     * posture:stand | posture:sit | posture:lie | posture:dynamic
-     * scope:closeup | scope:fullbody (omit on upper body / cowboy shot)
-     * mood:cheerful | mood:melancholic | mood:cool
-     * color:monochrome | color:vibrant
+     * Prefer the 8 built-in standard axes:
+       - env:indoor | env:outdoor | env:studio
+       - time:day | time:sunset | time:night
+       - weather:clear | weather:rain | weather:snow
+       - light:highkey | light:lowkey
+       - posture:stand | posture:sit | posture:lie | posture:dynamic
+       - scope:closeup | scope:fullbody (omit on upper body / cowboy shot)
+       - mood:cheerful | mood:melancholic | mood:cool
+       - color:monochrome | color:vibrant
+     * You MAY invent custom extension axes as needed (strictly lowercase axis:value format, e.g. era:modern vs era:medieval, season:summer vs season:winter) — the engine enforces them automatically!
    - unique_tags (same tag conflicts; res:both_hands also conflicts with res:one_hand_busy):
      * res:both_hands | res:one_hand_busy | res:eye_state | res:mouth_expr | res:camera_angle | res:headwear
-   - neg_off: list any base_negative token intentionally used in pos (e.g., monochrome, comic, 4koma, blurry, text, logo).
+   - neg_off: list any base_negative token intentionally used in pos (monochrome, comic, 4koma, blurry, text, logo, or any token matching [CUSTOM EXTRA base_negative] below).
    - conflicts: explicit peer block IDs only for pair-specific exceptions (never self ID).
+
+### [OPTIONAL: CUSTOM EXTRA base_negative REFERENCE]
+(Paste any extra global negative tags used in your local environment so the AI can accurately populate neg_off; leave blank if using default Safety Base only)
 
 ### [RAW WORD LIST]
 (Paste your TXT / CSV / prompt list here)

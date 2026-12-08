@@ -2475,3 +2475,108 @@ input[type='range'] {
     justify-content: flex-end;
   }
 }
+
+
+/* ---------- Prompt Block LoRA Badges & Preview Row (v1.2.0) ---------- */
+.blk-lora-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 99px;
+  background: rgba(229, 149, 58, 0.18);
+  border: 1px solid rgba(229, 149, 58, 0.45);
+  color: var(--accent-hover);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.blk-chip.hard-blocked {
+  border-color: rgba(232, 84, 84, 0.7);
+  background: rgba(232, 84, 84, 0.08);
+}
+
+.block-conflict-banner.has-error {
+  background: var(--danger-soft);
+  border-color: rgba(232, 84, 84, 0.5);
+  color: var(--danger);
+}
+
+.banner-err {
+  color: var(--danger);
+  margin-bottom: 4px;
+}
+
+.block-preview-tag.lora {
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+}
+
+.block-preview-loras {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.76rem;
+}
+
+.lora-slot-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+  font-size: 0.75rem;
+  max-width: 100%;
+}
+
+.lora-slot-pill.is-char {
+  border-color: rgba(78, 168, 222, 0.45);
+  color: var(--text);
+}
+
+.lora-slot-pill.is-blk {
+  border-color: var(--accent-border);
+  color: var(--accent-hover);
+}
+
+.lora-slot-pill.scaled {
+  border-color: rgba(229, 169, 58, 0.6);
+}
+
+.lora-slot-pill.missing {
+  border-color: rgba(232, 84, 84, 0.65);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.lora-slot-pill code {
+  font-size: 0.73rem;
+  word-break: break-all;
+}
+
+.lora-slot-idx {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--text-3);
+}
+
+.lora-slot-flag {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--warn);
+}
+
+.lora-slot-pill.missing .lora-slot-flag {
+  color: var(--danger);
+}
+
+.lora-slot-summary {
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+  color: var(--text-3);
+}
