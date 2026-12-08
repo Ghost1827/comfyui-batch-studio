@@ -17,7 +17,7 @@ A lightweight, modular **local + Google Colab hybrid batch image-generation stud
 
 ## Install (Windows One-Click Installer — Recommended)
 
-1. Download **`ComfyUI-Batch-Studio-Setup-v1.3.0.exe`** from [**GitHub Releases**](https://github.com/Ghost1827/comfyui-batch-studio/releases/latest) (no Python installation or admin privileges required by default).
+1. Download **`ComfyUI-Batch-Studio-Setup-v1.4.0.exe`** from [**GitHub Releases**](https://github.com/Ghost1827/comfyui-batch-studio/releases/latest) (no Python installation or admin privileges required by default).
 2. Launch **ComfyUI Batch Studio** — it runs silently in the **Windows System Tray** and opens the darkroom Web Console at `http://127.0.0.1:8192/`.
 3. Complete the **30-second First-Run Setup Wizard**:
    - Point to your running ComfyUI URL (default `http://127.0.0.1:8188`) and click **Probe Models** to auto-detect your installed Checkpoints, VAEs, and LoRAs;
@@ -30,7 +30,7 @@ A lightweight, modular **local + Google Colab hybrid batch image-generation stud
 
 ## Key Features
 
-- **Anti-Conflict Prompt Block Builder & Pack Ecosystem (`v1.3.0`, `studio/blocks.py`)**
+- **Anti-Conflict Prompt Block Builder & Pack Ecosystem (`v1.4.0`, `studio/blocks.py`)**
   - Click-to-assemble **8 structured slots** (mutually-exclusive single-select: Framing, Pose, Outfit, Scene, Art Style; capped multi-select: Lighting ≤2, Expression ≤2, Props ≤3) with **72 curated SFW starter blocks**.
   - **Optional LoRA Binding & Live Bipolar Slider Tuning (`⚡` Badge & Guardrails)**: any block can bind an optional `lora` + `lora_str` (100% backward-compatible). Character LoRA always reserves Slot 1, total LoRAs are hard-capped at **3 slots** (including `🎲 Random` rolling), total weight `> 2.2` (evaluated by `abs()` so bipolar `-2.0 ~ +2.0` slider LoRAs keep their sign) automatically scales block LoRAs while prioritizing character weight; selected LoRA blocks expose **live weight sliders** (`0.0~1.5` standard / `-2.0~+2.0` auto-detected `slider` LoRAs with `↺` reset), live preview shows every slot + missing-file warnings, and **Save as Custom Theme** preserves your tuned weights.
   - **Dual-Layer Conflict Engine**: combines **8 standard semantic exclusion axes** (`env:*`, `time:*`, `weather:*`, `light:*`, `posture:*`, `scope:*`, `mood:*`, `color:*`, plus custom `axis:value` extensions), **exclusive resource tags** (`res:both_hands`, `res:one_hand_busy`, etc.), and symmetric explicit ID rules — soft-locking conflicting chips with instant tooltips plus a power-user override switch.
@@ -39,11 +39,11 @@ A lightweight, modular **local + Google Colab hybrid batch image-generation stud
   - **Drop-In Block Packs & AI Authoring Rulebook**: import/validate/toggle/export modular `block_packs/*.json` packs right in the Web UI. Read the [**Block Pack Spec**](./docs/BLOCK_PACK_SPEC.md) and the [**AI Conflict Judgment & Conversion Guide**](./docs/AI_BLOCK_PACK_GUIDE.md) (with a copy-paste prompt template to let any LLM convert raw word lists into conflict-safe packs).
 - **Pure-Python Core Batch Engine (`studio/`)**
   - Zero third-party runtime dependencies for generation (`urllib` + standard library).
-  - Supports **0 / 1 / 2 / 3 LoRA stacking** with automatic total-weight cap attenuation (`<= 2.2`), fast pass (`832x1216`) vs. 2-stage **Hires Fix** (`1248x1824`, `dpmpp_2m / karras`, `CFG 5.0`, `denoise 0.45`), embedded/external VAE auto-wiring, DryRun job inspection, and graceful dual-mode stop (by count or duration/clock time).
+  - Supports **0 / 1 / 2 / 3 LoRA stacking** with automatic total-weight cap attenuation (`<= 2.2`), **3-tier quality modes** (**⚡ 8-Step Fast Draft** via dedicated DMD2 acceleration node `#28` at `CFG 1.5 / lcm / normal` without occupying regular LoRA slots, **28-Step Fast Preview** `832x1216`, and **2-Stage Hires Fix** `1248x1824` at `dpmpp_2m / karras`, `CFG 5.0`, `denoise 0.45`), embedded/external VAE auto-wiring, DryRun job inspection, **One-Click Shuffled Select-All** for fair round-robin overnight batches, and graceful dual-mode stop (by count or duration/clock time).
   - Hot-reloading JSON preset system (`%APPDATA%\ComfyUI Batch Studio\presets\presets.json`) with built-in SFW starter themes & in-UI **+ Add Character** modal populated directly from your ComfyUI LoRAs.
 - **System Tray Desktop App + Zero-Dependency Web Console & Remote Gallery (`ui/` + `studio/tray.py`)**
   - Single-instance Windows tray daemon (`ComfyUI-Batch-Studio.exe`) with right-click quick actions (Open Console, Open Gallery, Open Output/Presets folders, Windows logon autostart toggle, Quit).
-  - Responsive darkroom PWA frontend for desktop & mobile browsers, SSE live progress/preview, PNG prompt/LoRA/CFG metadata lightbox with **✨ One-Click Hires Fix Refine** (re-runs exact Seed, Prompt & LoRAs at full Hires Fix resolution from either Console or Gallery Lightbox), cross-device favorites, and same-port remote gallery (`/gallery`) with Pillow WebP thumbnails, synced reading-position bookmarks (`🔖`), and Recycle Bin deletion.
+  - Responsive darkroom PWA frontend for desktop & mobile browsers, SSE live progress/preview, PNG prompt/LoRA/CFG metadata lightbox with **✨ Smart One-Click Refine** (re-runs exact Seed, Prompt & LoRAs at full Hires Fix resolution from either Console or Gallery Lightbox; automatically detects DMD2 8-step fast drafts, unloads the acceleration LoRA, uploads the draft PNG to ComfyUI, and refines it via 1.5x 28-step low-denoise img2img), cross-device favorites, and same-port remote gallery (`/gallery`) with Pillow WebP thumbnails, synced reading-position bookmarks (`🔖`), and Recycle Bin deletion.
   - **LAN / Private Tunnel Only**: Built-in IP whitelist (`allow_ip_prefixes`). Designed for localhost, LAN, or private mesh VPN / tunneling (**EasyTier**, **Tailscale**, **ZeroTier**, **Cloudflare Tunnel**, **frp**) — **never expose port `8192` directly to the public internet**. See [`ui/README.md`](./ui/README.md).
 - **Colab Cloud Runner over SSH + `nohup` (`cloud/`) & Multi-Account Switcher (`colab_account.py`)**
   - Resilient `colab ssh` + `nohup` batch runner (`cloud_ssh_run.ps1`), headless `run_jobs.py`, proxy wrapper `colab_via_proxy.py`, chunk slicer `slice_jobs.py`, and offline multi-account OAuth switcher `colab_account.py`.

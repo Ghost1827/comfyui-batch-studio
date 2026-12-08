@@ -536,7 +536,10 @@ pre {
 .selected-tray {
   display: flex;
   flex-wrap: wrap;
+  align-content: flex-start;
   gap: 6px;
+  max-height: 96px;
+  overflow-y: auto;
   margin-bottom: 12px;
 }
 

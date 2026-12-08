@@ -38,6 +38,7 @@
 
     count: 6,
     skipHires: true,
+    fastDraft: false,
     sfw: false,
     body: '',
     drop: '',
@@ -197,7 +198,8 @@
     state.timeKind = d.timeKind === 'clock' ? 'clock' : 'duration';
     state.durationMin = Number(d.durationMin || 30);
     state.stopClock = d.stopClock || '23:30';
-    state.skipHires = Boolean(d.skipHires);
+    state.fastDraft = Boolean(d.fastDraft);
+    state.skipHires = state.fastDraft ? true : Boolean(d.skipHires);
     state.sfw = Boolean(d.sfw);
     state.body = d.body || '';
     state.drop = d.drop || '';
@@ -256,9 +258,9 @@
     const isTomorrow = targetDate.getDate() !== now.getDate() || targetDate.getMonth() !== now.getMonth();
     const dayPrefix = isTomorrow ? '明天 ' : '';
     const remMin = Math.max(1, (targetMs - nowMs) / 60000);
-    const secPerImg = state.skipHires ? 22 : 55;
+    const secPerImg = state.fastDraft ? 6 : (state.skipHires ? 22 : 55);
     const estImgs = Math.max(1, Math.floor((remMin * 60) / secPerImg));
-    const rate = state.skipHires ? 5.0 : 2.5;
+    const rate = state.fastDraft ? 10.0 : (state.skipHires ? 5.0 : 2.5);
     const autoCount = Math.max(20, Math.min(2000, Math.ceil(remMin * rate)));
     return { stopTime, targetMs, isTomorrow, dayPrefix, remMin, estImgs, autoCount };
   }
@@ -278,7 +280,8 @@
       stop_kind: state.timeKind,
       duration_min: Math.max(1, Math.min(1439, Number(state.durationMin) || 30)),
       count: Number(state.count) || 1,
-      skip_hires: Boolean(state.skipHires),
+      skip_hires: Boolean(state.skipHires || state.fastDraft),
+      fast_draft: Boolean(state.fastDraft),
       dry_run: Boolean(dryRun),
       sfw: Boolean(state.sfw),
       body: state.sfw ? '' : state.body,
@@ -326,7 +329,7 @@
 
   function updateCommandAndEta() {
     $('cmdPreview').textContent = buildCommandPreview();
-    const qualityLabel = state.skipHires ? '打样快速' : '精修定稿';
+    const qualityLabel = state.fastDraft ? '⚡极速抽卡' : (state.skipHires ? '打样快速' : '精修定稿');
     const cCount = state.selectedChars.length;
     const tLabel = state.themeMode === 'blocks'
       ? '积木拼装'
@@ -814,8 +817,9 @@
     $('clockQuickSeg').querySelectorAll('.seg-item').forEach((b) => {
       b.classList.toggle('active', b.dataset.clock === state.stopClock);
     });
+    const qMode = state.fastDraft ? 'fast_draft' : (state.skipHires ? 'fast' : 'hires');
     $('qualitySeg').querySelectorAll('.seg-item').forEach((b) => {
-      b.classList.toggle('active', (b.dataset.skip === '1') === state.skipHires);
+      b.classList.toggle('active', b.dataset.quality === qMode);
     });
     $('themeModeSeg').querySelectorAll('.seg-item').forEach((b) => {
       b.classList.toggle('active', b.dataset.mode === state.themeMode);
@@ -1174,7 +1178,9 @@
       }
       if ($('btnConLbRefine')) {
         $('btnConLbRefine').disabled = false;
-        $('btnConLbRefine').textContent = p.hires ? '✨ 重新精修' : '✨ 一键精修';
+        $('btnConLbRefine').textContent = p.fast_draft
+          ? '✨ 精修放大 (卸DMD2 1.5x)'
+          : (p.hires ? '✨ 重新精修' : '✨ 一键精修');
       }
       const loras = (p.loras || []).map((l) => `${l.name} (${l.strength})`).join('\n') || '无';
       $('lightboxMetaBody').innerHTML = `
@@ -1527,6 +1533,41 @@
       updateCommandAndEta();
     };
 
+    $('btnSelectAllChars').onclick = () => {
+      const q = state.charSearch.trim().toLowerCase();
+      const favOnly = state.charBodyFilter === 'fav';
+      const keys = (state.meta.chars || [])
+        .filter((c) => {
+          if (favOnly) {
+            if (!state.favChars.includes(c.key)) return false;
+          } else {
+            if (state.charBodyFilter !== 'all' && c.body !== state.charBodyFilter) return false;
+          }
+          if (!q) return true;
+          return (
+            c.key.toLowerCase().includes(q) ||
+            (c.cn || '').toLowerCase().includes(q) ||
+            (c.trig || '').toLowerCase().includes(q) ||
+            (c.lora || '').toLowerCase().includes(q)
+          );
+        })
+        .map((c) => c.key);
+      if (!keys.length) {
+        toast('当前筛选条件下没有可全选的角色', 'info');
+        return;
+      }
+      for (let i = keys.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [keys[i], keys[j]] = [keys[j], keys[i]];
+      }
+      state.selectedChars = keys;
+      renderChars();
+      renderFavView();
+      updateCommandAndEta();
+      window.BlockWorkshop?.onCharsChanged?.();
+      toast(`已随机打乱并全选当前 ${keys.length} 个角色（轮流平均出图）`, 'ok');
+    };
+
     $('btnClearChars').onclick = () => {
       state.selectedChars = [];
       renderChars();
@@ -1684,9 +1725,11 @@
     });
 
     $('qualitySeg').addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-skip]');
+      const btn = e.target.closest('[data-quality]');
       if (!btn) return;
-      state.skipHires = btn.dataset.skip === '1';
+      const mode = btn.dataset.quality;
+      state.fastDraft = mode === 'fast_draft';
+      state.skipHires = mode !== 'hires';
       $('qualitySeg').querySelectorAll('.seg-item').forEach((b) => b.classList.toggle('active', b === btn));
       updateCommandAndEta();
     });
@@ -1833,6 +1876,7 @@
           durationMin: state.durationMin,
           stopClock: state.stopClock,
           skipHires: state.skipHires,
+          fastDraft: state.fastDraft,
           sfw: state.sfw,
           body: state.body,
           drop: state.drop,

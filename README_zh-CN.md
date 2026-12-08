@@ -17,7 +17,7 @@
 
 ## 快速安装（Windows 安装包 — 推荐）
 
-1. 前往 [**GitHub Releases**](https://github.com/Ghost1827/comfyui-batch-studio/releases/latest) 下载最新 **`ComfyUI-Batch-Studio-Setup-v1.3.0.exe`**（默认免管理员权限安装，无需预装 Python）。
+1. 前往 [**GitHub Releases**](https://github.com/Ghost1827/comfyui-batch-studio/releases/latest) 下载最新 **`ComfyUI-Batch-Studio-Setup-v1.4.0.exe`**（默认免管理员权限安装，无需预装 Python）。
 2. 启动 **ComfyUI Batch Studio**——程序将以无黑框方式常驻 **Windows 系统托盘**，并自动打开暗黑暗房风 Web 控制台 `http://127.0.0.1:8192/`。
 3. 跟随 **30 秒首次配置向导** 完成初始化：
    - 核对本机 ComfyUI 地址（默认 `http://127.0.0.1:8188`），点击 **「一键探测模型」** 自动读取本机已安装的底模、VAE 与 LoRA；
@@ -30,7 +30,7 @@
 
 ## 核心特性
 
-- **防冲突提示词积木工坊与积木包生态（`v1.3.0`，`studio/blocks.py`）**
+- **防冲突提示词积木工坊与积木包生态（`v1.4.0`，`studio/blocks.py`）**
   - **8 槽位可视化点选拼装**：单选互斥槽（景别构图 / 主姿态 / 服装风格 / 场景环境 / 画风质感）+ 限额多选槽（光影氛围 ≤2 / 表情神态 ≤2 / 道具细节 ≤3），内置 **72 块精选 SFW 积木**，并附自由补充框与实时提示词预览。
   - **积木可选绑定 LoRA 与双极滑块实时调权（`⚡` 徽标与护栏）**：单块积木支持可选 `lora` / `lora_str`（100% 向后兼容旧积木包）；角色 LoRA 始终保底占第 1 槽、总槽位硬上限 **3 槽**（`🎲 每张随机` 自动避开超槽积木）、总权重按绝对值超 `2.2` 时优先保角色权重并按比例衰减积木 LoRA（保留双极滑块正负号）；选中带 LoRA 积木后自动弹出**实时权重拉杆**（常规 `0.0~1.5`，文件名含 `slider` 自动识别为 `-2.0~+2.0` 双极滑块并带 `↺` 一键还原），实时预览展示完整槽位与缺件告警、「存为自定义主题」一并保留微调后的权重。
   - **双层防冲突引擎**：结合 **8 条标准语义互斥轴**（`env:*` / `time:*` / `weather:*` / `light:*` / `posture:*` / `scope:*` / `mood:*` / `color:*`，亦支持自定义 `axis:value` 扩展轴）、**独占资源标签**（`res:both_hands` / `res:one_hand_busy` 等）与双向显式 ID 规则——默认软锁置灰冲突按钮并给出悬停冲突原因，同时保留「允许冲突」老手开关。
@@ -39,11 +39,11 @@
   - **独立积木包生态 + AI 规则书**：支持在网页端一键导入 / 在线校验 / 启停 / 导出 / 删除 `block_packs/*.json` 分包。配套 [**《积木包格式规范》**](./docs/BLOCK_PACK_SPEC_zh-CN.md) 与 [**《AI 冲突判定与词包转写规则书》**](./docs/AI_BLOCK_PACK_GUIDE_zh-CN.md)（内含可直接发给任意 AI 的 Prompt 模板，一键把新词包转成防冲突 JSON 导入）。
 - **纯 Python 通用核心批量出图引擎（`studio/`）**
   - 核心出图链路零第三方运行依赖（纯标准库 `urllib` + `json`）。
-  - 支持 **0 / 1 / 2 / 3 槽 LoRA 自动拼装**与总权重上限比例保护（`<= 2.2`）、快速打样（`832x1216`）与二阶段 **Hires Fix**（`1248x1824`，`dpmpp_2m / karras`，`CFG 5.0`，`denoise 0.45`）、底模内置/独立 VAE 自动接线、DryRun 配方干跑与双模式优雅停机（按张数 / 按时长或指定时刻）。
+  - 支持 **0 / 1 / 2 / 3 槽 LoRA 自动拼装**与总权重上限比例保护（`<= 2.2`）、**三档画质模式**（**⚡ 极速抽卡 8 步**——独立节点 `#28` 挂载 DMD2 加速 LoRA，不占常规 3 槽，8 步 / `CFG 1.5` / `lcm/normal`；**打样快速 28 步** `832x1216`；**精修定稿 1.5x Hires Fix** `1248x1824`，`dpmpp_2m / karras`，`CFG 5.0`，`denoise 0.45`）、底模内置/独立 VAE 自动接线、DryRun 配方干跑、角色列表 **「全选当前」随机打乱轮询均分**与双模式优雅停机（按张数 / 按时长或指定时刻）。
   - 支持热更新的 JSON 预设体系（`%APPDATA%\ComfyUI Batch Studio\presets\presets.json`），内置开箱 SFW 主题包与界面内 **「+ 添加角色」** 弹窗（直接下拉选择本机 ComfyUI LoRA，无需手改任何代码）。
 - **Windows 系统托盘程序 + 暗房 Web 控制台与同端口远程图库（`ui/` + `studio/tray.py`）**
   - 单实例互斥托盘程序（`ComfyUI-Batch-Studio.exe`）：重复双击自动唤起浏览器；右键菜单一键打开控制台、远程图库、输出目录、预设目录、免管理员开关登录自启与优雅退出。
-  - 适配桌面与手机竖屏的暗黑暗房风 PWA 界面：SSE 实时日志与缩略图预览、PNG 内嵌 Prompt/LoRA/CFG 元数据灯箱支持 **「✨ 一键精修」**（在控制台或远程图库大图灯箱直接读取原图 Seed/提示词/LoRA 一键补跑完整 Hires Fix 高清精修）、跨设备收藏、同端口远程图库（`/gallery`，支持 Pillow WebP 省流缩略图、双向「上次看到的位置」书签标记 `🔖` 与安全移入回收站）。
+  - 适配桌面与手机竖屏的暗黑暗房风 PWA 界面：SSE 实时日志与缩略图预览、PNG 内嵌 Prompt/LoRA/CFG 元数据灯箱支持 **「✨ 智能一键精修」**（在控制台或远程图库大图灯箱读取原图 Seed/提示词/LoRA 一键补跑完整 Hires Fix；遇到 DMD2 8 步极速快图时自动识别并卸载加速 LoRA，上传原图走 1.5x 放大 + 原版 28 步低重绘 `denoise 0.45` 精修）、跨设备收藏、同端口远程图库（`/gallery`，支持 Pillow WebP 省流缩略图、双向「上次看到的位置」书签标记 `🔖` 与安全移入回收站）。
   - **仅限局域网 / 私有组网隧道访问**：内置来源 IP 白名单（`allow_ip_prefixes`），面向本机、局域网或私有组网/内网穿透工具（**EasyTier**、**Tailscale**、**ZeroTier**、**Cloudflare Tunnel**、**frp**）设计——**严禁将 `8192` 端口直接暴露到公网**。详见 [`ui/README.md`](./ui/README.md)。
 - **Colab SSH + `nohup` 云端跑图套件（`cloud/`）与多账号切换器（`colab_account.py`）**
   - 稳健的 `colab ssh` + `nohup` 批量调度器（`cloud_ssh_run.ps1`）、无头执行器 `run_jobs.py`、代理封装 `colab_via_proxy.py`、作业切块 `slice_jobs.py` 与多账号离线安全切换器 `colab_account.py`。

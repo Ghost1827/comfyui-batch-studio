@@ -333,7 +333,9 @@
       }
       if ($('btnLbRefine')) {
         $('btnLbRefine').disabled = false;
-        $('btnLbRefine').textContent = p.hires ? '✨ 重新精修' : '✨ 一键精修';
+        $('btnLbRefine').textContent = p.fast_draft
+          ? '✨ 精修放大 (卸DMD2 1.5x)'
+          : (p.hires ? '✨ 重新精修' : '✨ 一键精修');
       }
       const loras = (p.loras || []).map((l) => `${l.name} (${l.strength})`).join('\n') || '无';
       $('gLbMeta').innerHTML = `

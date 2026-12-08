@@ -213,6 +213,7 @@ def extract_png_metadata(path: Path) -> dict[str, Any]:
                 n3 = wf.get("3", {}).get("inputs", {})
                 n31 = wf.get("31", {}).get("inputs", {})
                 n5 = wf.get("5", {}).get("inputs", {})
+                n28 = wf.get("28", {}).get("inputs", {})
                 loras = []
                 for lid in ("20", "21", "22", "23", "24"):
                     if lid in wf and isinstance(wf[lid], dict):
@@ -227,15 +228,17 @@ def extract_png_metadata(path: Path) -> dict[str, Any]:
                 parsed = {
                     "positive": n6.get("text", ""),
                     "negative": n7.get("text", ""),
-                    "seed": n3.get("seed"),
-                    "steps": n3.get("steps"),
-                    "cfg": n3.get("cfg"),
-                    "sampler": n3.get("sampler_name"),
-                    "scheduler": n3.get("scheduler"),
+                    "seed": n3.get("seed") if n3 else n31.get("seed"),
+                    "steps": n3.get("steps") if n3 else n31.get("steps"),
+                    "cfg": n3.get("cfg") if n3 else n31.get("cfg"),
+                    "sampler": n3.get("sampler_name") if n3 else n31.get("sampler_name"),
+                    "scheduler": n3.get("scheduler") if n3 else n31.get("scheduler"),
                     "width": n5.get("width"),
                     "height": n5.get("height"),
                     "hires": bool(n31),
                     "hires_denoise": n31.get("denoise") if n31 else None,
+                    "fast_draft": bool(n28 and n28.get("lora_name")),
+                    "fast_draft_lora": n28.get("lora_name") if n28 else None,
                     "loras": loras,
                 }
         except Exception:
@@ -520,7 +523,8 @@ class JobRunner:
             if bad_scenes:
                 raise ValueError(f"包含未知场景键名: {', '.join(bad_scenes)}")
 
-        skip_hires = bool(payload.get("skip_hires", False))
+        fast_draft = bool(payload.get("fast_draft", False))
+        skip_hires = True if fast_draft else bool(payload.get("skip_hires", False))
         dry_run = bool(payload.get("dry_run", False))
 
         stop_mode = str(payload.get("stop_mode") or "count").strip().lower()
@@ -557,7 +561,7 @@ class JobRunner:
                 raise ValueError("不支持的定时类型，仅支持 duration 或 clock")
 
             rem_min = max(1.0, (stop_at_ts - now_ts) / 60.0)
-            rate = 5.0 if skip_hires else 2.5
+            rate = 10.0 if fast_draft else (5.0 if skip_hires else 2.5)
             auto_count = max(20, min(2000, int(math.ceil(rem_min * rate))))
             count = min(auto_count, 6) if dry_run else auto_count
         else:
@@ -609,6 +613,7 @@ class JobRunner:
             "stop_time": stop_time,
             "dry_run": dry_run,
             "skip_hires": skip_hires,
+            "fast_draft": fast_draft,
             "body": body,
             "drop": drops,
             "sfw": sfw,
@@ -631,7 +636,9 @@ class JobRunner:
             ]
         if scenes:
             summary_parts.append(f"--scenes {','.join(scenes)}")
-        if skip_hires:
+        if fast_draft:
+            summary_parts.append("--fast-draft")
+        elif skip_hires:
             summary_parts.append("--skip-hires")
         if dry_run:
             summary_parts.append("--dry-run")
@@ -720,16 +727,17 @@ class JobRunner:
             raise ValueError("未能从 PNG 元数据提取到正向 Prompt，无法一键精修")
 
         cfg = self.config.get()
+        is_fast_draft = bool(p.get("fast_draft", False))
         try:
             seed = int(p["seed"]) if p.get("seed") is not None else -1
         except (TypeError, ValueError):
             seed = -1
         try:
-            cfg_val = float(p["cfg"]) if p.get("cfg") is not None else float(cfg.get("default_cfg", 5.0))
+            cfg_val = float(cfg.get("default_cfg", 5.0)) if is_fast_draft else (float(p["cfg"]) if p.get("cfg") is not None else float(cfg.get("default_cfg", 5.0)))
         except (TypeError, ValueError):
             cfg_val = float(cfg.get("default_cfg", 5.0))
         try:
-            steps = int(p["steps"]) if p.get("steps") is not None else int(cfg.get("default_steps", 28))
+            steps = int(cfg.get("default_steps", 28)) if is_fast_draft else (int(p["steps"]) if p.get("steps") is not None else int(cfg.get("default_steps", 28)))
         except (TypeError, ValueError):
             steps = int(cfg.get("default_steps", 28))
         try:
@@ -739,8 +747,8 @@ class JobRunner:
             width = int(cfg.get("default_width", 832))
             height = int(cfg.get("default_height", 1216))
 
-        sampler = str(p.get("sampler") or cfg.get("default_sampler") or "dpmpp_2m")
-        scheduler = str(p.get("scheduler") or cfg.get("default_scheduler") or "karras")
+        sampler = str(cfg.get("default_sampler") or "dpmpp_2m") if is_fast_draft else str(p.get("sampler") or cfg.get("default_sampler") or "dpmpp_2m")
+        scheduler = str(cfg.get("default_scheduler") or "karras") if is_fast_draft else str(p.get("scheduler") or cfg.get("default_scheduler") or "karras")
         eff_denoise = max(0.2, min(0.65, float(hires_denoise or cfg.get("default_hires_denoise", 0.45))))
 
         slots: list[dict[str, Any]] = []
@@ -757,10 +765,10 @@ class JobRunner:
         stem = re.sub(r"_00001_$", "", src.stem)
         refine_job = {
             "index": 1,
-            "prefix": f"{stem}_hires",
+            "prefix": f"{stem}_refine" if is_fast_draft else f"{stem}_hires",
             "char": "refine",
             "theme": "refine",
-            "scene": "hires",
+            "scene": "refine" if is_fast_draft else "hires",
             "body": "refine",
             "prompt": pos,
             "negative": neg,
@@ -773,6 +781,8 @@ class JobRunner:
             "scheduler": scheduler,
             "hires_denoise": round(eff_denoise, 3),
             "skip_hires": False,
+            "fast_draft": False,
+            "refine_image": str(src) if is_fast_draft else "",
             "slots": slots,
         }
         args_obj = {
@@ -785,10 +795,15 @@ class JobRunner:
             "stop_time": "",
             "dry_run": bool(dry_run),
             "skip_hires": False,
+            "fast_draft": False,
             "cfg": round(cfg_val, 2),
             "hires_denoise": round(eff_denoise, 3),
         }
-        preview = f"✨ 一键精修 (Hires Fix denoise={eff_denoise:g}): {src.name} [seed={seed}]"
+        preview = (
+            f"✨ 一键精修 (卸DMD2 · 1.5x {steps}步 denoise={eff_denoise:g}): {src.name} [seed={seed}]"
+            if is_fast_draft
+            else f"✨ 一键精修 (Hires Fix denoise={eff_denoise:g}): {src.name} [seed={seed}]"
+        )
 
         with self._lock:
             if self._state["running"]:

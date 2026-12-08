@@ -739,6 +739,63 @@ class TestStudioCore(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_fast_draft_node_28_and_smart_img2img_refine(self) -> None:
+        presets = {
+            "chars": {"hero": {"cn": "Hero", "trig": "hero_char", "look": "blue hair", "lora": "hero.safetensors", "str": 0.85, "body": "standard"}},
+            "themes": {"portrait": {"cn": "Portrait", "sfw": True, "poses": ["standing"], "pos": "portrait", "neg": ""}},
+            "bodies": {"standard": {"cn": "Standard", "pos": "1girl", "neg": ""}},
+            "scenes": {},
+        }
+        cfg = {"default_cfg": 5.0, "default_steps": 28, "default_width": 832, "default_height": 1216}
+        jobs, _ = plan_jobs(
+            {"chars": ["hero"], "themes": ["portrait"], "count": 1, "fast_draft": True},
+            presets,
+            cfg,
+        )
+        self.assertEqual(len(jobs), 1)
+        j = jobs[0]
+        self.assertTrue(j["fast_draft"])
+        self.assertTrue(j["skip_hires"])
+        self.assertEqual(j["steps"], 8)
+        self.assertAlmostEqual(j["cfg"], 1.5, places=2)
+        self.assertEqual(j["sampler"], "lcm")
+        self.assertEqual(j["scheduler"], "normal")
+
+        wf, _ = build_workflow(j, checkpoint="base.safetensors")
+        self.assertIn("20", wf)
+        self.assertIn("28", wf)
+        self.assertEqual(wf["28"]["inputs"]["strength_model"], 1.0)
+        self.assertEqual(wf["28"]["inputs"]["strength_clip"], 0.0)
+        self.assertEqual(wf["3"]["inputs"]["model"], ["28", 0])
+        self.assertNotIn("31", wf)
+
+        # Smart refine img2img graph drops #28 DMD2 and uses LoadImage #45 -> ImageScale #30 -> VAEEncode #33 -> KSampler #31
+        refine_job = {
+            "prompt": "hero_char, portrait",
+            "negative": "lowres",
+            "seed": 42,
+            "width": 832,
+            "height": 1216,
+            "steps": 28,
+            "cfg": 5.0,
+            "sampler": "dpmpp_2m",
+            "scheduler": "karras",
+            "hires_denoise": 0.45,
+            "skip_hires": False,
+            "fast_draft": False,
+            "refine_image_name": "draft.png",
+            "slots": [{"name": "hero.safetensors", "str": 0.85}],
+        }
+        rwf, _ = build_workflow(refine_job, checkpoint="base.safetensors")
+        self.assertNotIn("28", rwf)
+        self.assertNotIn("5", rwf)
+        self.assertIn("45", rwf)
+        self.assertEqual(rwf["45"]["inputs"]["image"], "draft.png")
+        self.assertEqual(rwf["30"]["inputs"]["width"], 1248)
+        self.assertEqual(rwf["30"]["inputs"]["height"], 1824)
+        self.assertEqual(rwf["31"]["inputs"]["denoise"], 0.45)
+        self.assertEqual(rwf["31"]["inputs"]["steps"], 28)
+
 
 if __name__ == "__main__":
     unittest.main()

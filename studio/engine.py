@@ -23,6 +23,7 @@ from .blocks import (
 
 
 LORA_TOTAL_CAP = 2.2
+FAST_DRAFT_LORA_DEFAULT = "dmd2_sdxl_4step_lora_fp16.safetensors"
 POLL_INTERVAL = 1.2
 POLL_TIMEOUT = 360.0
 
@@ -137,16 +138,18 @@ def plan_jobs(
 
     count = max(1, int(args_obj.get("count") or 6))
     base_seed = int(args_obj.get("seed", -1))
-    skip_hires = bool(args_obj.get("skip_hires", False))
-    eff_cfg = float(args_obj.get("cfg") or 0) or float(cfg.get("default_cfg", 5.0))
+    fast_draft = bool(args_obj.get("fast_draft", False))
+    skip_hires = True if fast_draft else bool(args_obj.get("skip_hires", False))
+    eff_cfg = 1.5 if fast_draft else (float(args_obj.get("cfg") or 0) or float(cfg.get("default_cfg", 5.0)))
     eff_denoise = float(args_obj.get("hires_denoise") or 0) or float(cfg.get("default_hires_denoise", 0.45))
     lora_str_override = float(args_obj.get("lora_str", -1))
+    fast_draft_lora = str(cfg.get("fast_draft_lora") or FAST_DRAFT_LORA_DEFAULT).strip()
 
     width = int(cfg.get("default_width", 832))
     height = int(cfg.get("default_height", 1216))
-    steps = int(cfg.get("default_steps", 28))
-    sampler = str(cfg.get("default_sampler", "dpmpp_2m"))
-    scheduler = str(cfg.get("default_scheduler", "karras"))
+    steps = 8 if fast_draft else int(cfg.get("default_steps", 28))
+    sampler = "lcm" if fast_draft else str(cfg.get("default_sampler", "dpmpp_2m"))
+    scheduler = "normal" if fast_draft else str(cfg.get("default_scheduler", "karras"))
 
     # ---- Block Builder Mode ----
     if theme_mode == "blocks":
@@ -253,6 +256,8 @@ def plan_jobs(
                     "scheduler": scheduler,
                     "hires_denoise": round(eff_denoise, 3),
                     "skip_hires": skip_hires,
+                    "fast_draft": fast_draft,
+                    "fast_draft_lora": fast_draft_lora if fast_draft else "",
                     "slots": slots_list,
                 }
             )
@@ -398,6 +403,8 @@ def plan_jobs(
                 "scheduler": scheduler,
                 "hires_denoise": round(eff_denoise, 3),
                 "skip_hires": skip_hires,
+                "fast_draft": fast_draft,
+                "fast_draft_lora": fast_draft_lora if fast_draft else "",
                 "slots": [{"name": s["name"], "str": s["str"]} for s in slots],
             }
         )
@@ -432,7 +439,10 @@ def build_workflow(
     sampler = str(job.get("sampler", "dpmpp_2m"))
     scheduler = str(job.get("scheduler", "karras"))
     hires_denoise = float(job.get("hires_denoise", 0.45))
-    skip_hires = bool(job.get("skip_hires", False))
+    fast_draft = bool(job.get("fast_draft", False))
+    fast_draft_lora = str(job.get("fast_draft_lora") or FAST_DRAFT_LORA_DEFAULT).strip()
+    refine_image_name = str(job.get("refine_image_name") or "").strip()
+    skip_hires = True if fast_draft else bool(job.get("skip_hires", False))
     prefix = str(job.get("prefix") or "studio")
 
     wf: dict[str, Any] = {
@@ -440,11 +450,12 @@ def build_workflow(
             "class_type": "CheckpointLoaderSimple",
             "inputs": {"ckpt_name": checkpoint},
         },
-        "5": {
+    }
+    if not refine_image_name:
+        wf["5"] = {
             "class_type": "EmptyLatentImage",
             "inputs": {"width": width, "height": height, "batch_size": 1},
-        },
-    }
+        }
 
     use_external_vae = bool(vae_name and vae_name.lower() != "embedded")
     if use_external_vae:
@@ -473,6 +484,20 @@ def build_workflow(
         model_ref = [nid, 0]
         clip_ref = [nid, 1]
 
+    if fast_draft and (not refine_image_name) and fast_draft_lora:
+        wf["28"] = {
+            "class_type": "LoraLoader",
+            "inputs": {
+                "lora_name": fast_draft_lora,
+                "strength_model": 1.0,
+                "strength_clip": 0.0,
+                "model": model_ref,
+                "clip": clip_ref,
+            },
+        }
+        model_ref = ["28", 0]
+        clip_ref = ["28", 1]
+
     wf["6"] = {
         "class_type": "CLIPTextEncode",
         "inputs": {"text": str(job.get("prompt") or ""), "clip": clip_ref},
@@ -481,38 +506,18 @@ def build_workflow(
         "class_type": "CLIPTextEncode",
         "inputs": {"text": str(job.get("negative") or ""), "clip": clip_ref},
     }
-    wf["3"] = {
-        "class_type": "KSampler",
-        "inputs": {
-            "seed": seed,
-            "steps": steps,
-            "cfg": cfg,
-            "sampler_name": sampler,
-            "scheduler": scheduler,
-            "denoise": 1.0,
-            "model": model_ref,
-            "positive": ["6", 0],
-            "negative": ["7", 0],
-            "latent_image": ["5", 0],
-        },
-    }
 
-    if skip_hires:
-        wf["8"] = {
-            "class_type": "VAEDecode",
-            "inputs": {"samples": ["3", 0], "vae": vae_ref},
-        }
-    else:
+    if refine_image_name:
         up_w = int(round(width * hires_scale / 8.0) * 8)
         up_h = int(round(height * hires_scale / 8.0) * 8)
-        wf["32"] = {
-            "class_type": "VAEDecode",
-            "inputs": {"samples": ["3", 0], "vae": vae_ref},
+        wf["45"] = {
+            "class_type": "LoadImage",
+            "inputs": {"image": refine_image_name},
         }
         wf["30"] = {
             "class_type": "ImageScale",
             "inputs": {
-                "image": ["32", 0],
+                "image": ["45", 0],
                 "upscale_method": "lanczos",
                 "width": up_w,
                 "height": up_h,
@@ -527,7 +532,7 @@ def build_workflow(
             "class_type": "KSampler",
             "inputs": {
                 "seed": seed,
-                "steps": hires_steps,
+                "steps": steps,
                 "cfg": cfg,
                 "sampler_name": sampler,
                 "scheduler": scheduler,
@@ -542,6 +547,68 @@ def build_workflow(
             "class_type": "VAEDecode",
             "inputs": {"samples": ["31", 0], "vae": vae_ref},
         }
+    else:
+        wf["3"] = {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": seed,
+                "steps": steps,
+                "cfg": cfg,
+                "sampler_name": sampler,
+                "scheduler": scheduler,
+                "denoise": 1.0,
+                "model": model_ref,
+                "positive": ["6", 0],
+                "negative": ["7", 0],
+                "latent_image": ["5", 0],
+            },
+        }
+
+        if skip_hires:
+            wf["8"] = {
+                "class_type": "VAEDecode",
+                "inputs": {"samples": ["3", 0], "vae": vae_ref},
+            }
+        else:
+            up_w = int(round(width * hires_scale / 8.0) * 8)
+            up_h = int(round(height * hires_scale / 8.0) * 8)
+            wf["32"] = {
+                "class_type": "VAEDecode",
+                "inputs": {"samples": ["3", 0], "vae": vae_ref},
+            }
+            wf["30"] = {
+                "class_type": "ImageScale",
+                "inputs": {
+                    "image": ["32", 0],
+                    "upscale_method": "lanczos",
+                    "width": up_w,
+                    "height": up_h,
+                    "crop": "disabled",
+                },
+            }
+            wf["33"] = {
+                "class_type": "VAEEncode",
+                "inputs": {"pixels": ["30", 0], "vae": vae_ref},
+            }
+            wf["31"] = {
+                "class_type": "KSampler",
+                "inputs": {
+                    "seed": seed,
+                    "steps": hires_steps,
+                    "cfg": cfg,
+                    "sampler_name": sampler,
+                    "scheduler": scheduler,
+                    "denoise": hires_denoise,
+                    "model": model_ref,
+                    "positive": ["6", 0],
+                    "negative": ["7", 0],
+                    "latent_image": ["33", 0],
+                },
+            }
+            wf["8"] = {
+                "class_type": "VAEDecode",
+                "inputs": {"samples": ["31", 0], "vae": vae_ref},
+            }
 
     wf["9"] = {
         "class_type": "SaveImage",
@@ -617,6 +684,30 @@ class BatchEngine:
     def _fetch_image(self, filename: str, subfolder: str, kind: str, dest: Path) -> Path:
         qs = urllib.parse.urlencode({"filename": filename, "subfolder": subfolder, "type": kind})
         return _http_download(f"{self.comfy_url}/view?{qs}", dest)
+
+    def _upload_image(self, local_path: Path) -> str:
+        """Upload a local PNG to ComfyUI /upload/image and return its server filename."""
+        boundary = f"----StudioBoundary{int(time.time() * 1000)}"
+        fname = f"studio_refine_{int(time.time())}_{local_path.name}"
+        raw_bytes = local_path.read_bytes()
+        body = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="image"; filename="{fname}"\r\n'
+            f"Content-Type: image/png\r\n\r\n"
+        ).encode("utf-8") + raw_bytes + (
+            f"\r\n--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="overwrite"\r\n\r\ntrue\r\n'
+            f"--{boundary}--\r\n"
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.comfy_url}/upload/image",
+            data=body,
+            method="POST",
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+        with urllib.request.urlopen(req, timeout=60.0) as resp:
+            res = json.loads(resp.read().decode("utf-8", errors="replace"))
+        return str(res.get("name") or fname)
 
     def run_batch(
         self,
@@ -701,6 +792,9 @@ class BatchEngine:
                 break
 
             t0 = time.time()
+            ref_img_path = str(job.get("refine_image") or "").strip()
+            if ref_img_path and Path(ref_img_path).is_file():
+                job["refine_image_name"] = self._upload_image(Path(ref_img_path))
             wf, used_seed = build_workflow(job, checkpoint=checkpoint, vae_name=vae_name)
             job["seed"] = used_seed
             try:
