@@ -2,14 +2,12 @@
 # -*- coding: utf-8 -*-
 """
 ComfyUI Batch Studio — Standalone Web Console & Remote Gallery Backend
-零第三方依赖（仅 Python 标准库），支持：
-- Localhost + LAN / Private Mesh VPN (EasyTier, Tailscale, ZeroTier, frp) remote access
-- 动态读取 chars.ps1 / themes.ps1 / body-profiles.ps1 词表
-- 安全参数校验 + 单卡互斥执行 gen-system/gen.ps1
+零第三方依赖（仅 Python 标准库 + 可选 Pillow WebP 缩略图），支持：
+- 纯 Python 通用核心出图引擎（0–3 槽 LoRA / Hires Fix / 底模内置 VAE 自适应 / 定时停机）
+- 首次配置向导与持久化 config.json（自动探测本机 ComfyUI 底模、VAE、LoRA）
+- Localhost + LAN / Private Mesh VPN (EasyTier, Tailscale, ZeroTier, frp) IP 白名单访问
 - SSE 实时日志流、进度追踪、本批出图实时推送与 PNG 元数据解析
-- ControlNet 参考图上传 / 复用（refs/）
-- ComfyUI 状态探活与安全启停（严防重复启动）
-- 同端口远程图库（/gallery）与可选 WebP 缩略图缓存
+- 同端口远程图库（/gallery）双向收藏、书签位置标记、省流缩略图与回收站删除
 """
 
 from __future__ import annotations
@@ -24,11 +22,11 @@ import mimetypes
 import os
 import queue
 import re
+import shlex
 import socket
 import struct
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.error
@@ -36,36 +34,28 @@ import urllib.parse
 import urllib.request
 import webbrowser
 import zlib
-from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+
+# Ensure repo root is on sys.path when executed directly via `python ui/server.py`
+_THIS_FILE = Path(__file__).resolve()
+_REPO_ROOT = _THIS_FILE.parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from studio import APP_NAME, __version__
+from studio.config import ConfigManager
+from studio.engine import BatchEngine, query_comfy_models
+from studio.paths import get_bundle_root, get_data_root, get_ui_root, is_frozen
+from studio.presets import PresetStore
 
 try:
     from PIL import Image as PILImage
 except Exception:
     PILImage = None
 
-AI_ROOT = Path(os.environ.get("COMFY_STUDIO_ROOT", str(Path(__file__).resolve().parent.parent)))
-UI_ROOT = Path(__file__).resolve().parent
-STATIC_ROOT = UI_ROOT / "static"
-UPLOAD_ROOT = UI_ROOT / "_uploads"
-TMP_ROOT = UI_ROOT / "_tmp"
-THUMB_CACHE_ROOT = UI_ROOT / "_thumb_cache"
-OUT_ROOT = AI_ROOT / "out"
-ARCHIVE_ROOT = Path(os.environ.get("COMFY_STUDIO_ARCHIVE", str(AI_ROOT / "archive")))
-REFS_ROOT = AI_ROOT / "refs"
-GLOBAL_FAV_PATH = Path.home() / ".comfy_studio_gallery_favs.json"
-UI_PREFS_PATH = Path.home() / ".comfy_studio_ui_prefs.json"
-EXPORT_META_PS1 = UI_ROOT / "export_meta.ps1"
-RUN_GEN_PS1 = UI_ROOT / "run_gen.ps1"
-COMFY_URL = "http://127.0.0.1:8188"
-GALLERY_PORT = 8190
 
-GALLERY_ROOTS: dict[str, Path] = {
-    "out": OUT_ROOT,
-    "archive": ARCHIVE_ROOT,
-}
 GALLERY_SKIP_DIRS = {
     "_work",
     "_crop",
@@ -88,29 +78,6 @@ VALID_CN_TYPES = {
     "repaint",
 }
 
-UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
-TMP_ROOT.mkdir(parents=True, exist_ok=True)
-THUMB_CACHE_ROOT.mkdir(parents=True, exist_ok=True)
-
-
-ALLOWED_IP_PREFIXES = tuple(
-    p.strip()
-    for p in os.environ.get("UI_ALLOW_PREFIXES", "192.168.,10.,172.16.,100.").split(",")
-    if p.strip()
-)
-
-
-def is_allowed_client(ip: str) -> bool:
-    """IP whitelist: allows localhost + configured LAN/private-tunnel prefixes (UI_ALLOW_PREFIXES)."""
-    raw = (ip or "").strip().lower()
-    if raw.startswith("::ffff:"):
-        raw = raw[7:]
-    if raw in ("127.0.0.1", "::1", "localhost"):
-        return True
-    if "*" in ALLOWED_IP_PREFIXES:
-        return True
-    return any(raw.startswith(prefix) for prefix in ALLOWED_IP_PREFIXES)
-
 
 def now_str() -> str:
     return time.strftime("%H:%M:%S")
@@ -125,36 +92,43 @@ def sanitize_filename(name: str) -> str:
     return f"{stem[:48]}{ext}"
 
 
-def get_network_urls(port: int) -> list[dict[str, str]]:
-    """Return localhost + detected LAN/private-tunnel IPv4 URLs matching UI_ALLOW_PREFIXES."""
+def is_allowed_client(ip: str, prefixes: list[str] | tuple[str, ...]) -> bool:
+    """IP whitelist: allows localhost + configured LAN/private-tunnel prefixes."""
+    raw = (ip or "").strip().lower()
+    if raw.startswith("::ffff:"):
+        raw = raw[7:]
+    if raw in ("127.0.0.1", "::1", "localhost"):
+        return True
+    if "*" in prefixes:
+        return True
+    return any(raw.startswith(p) for p in prefixes if p)
+
+
+def get_network_urls(port: int, prefixes: list[str]) -> list[dict[str, str]]:
+    """Return localhost + detected LAN/private-tunnel IPv4 URLs matching whitelist."""
     urls: list[dict[str, str]] = [
         {"label": "电脑本机 · 出图控制台", "url": f"http://127.0.0.1:{port}/", "kind": "local"},
         {"label": "电脑本机 · 远程图库", "url": f"http://127.0.0.1:{port}/gallery", "kind": "local_gallery"},
     ]
     found_ips: list[str] = []
     try:
-        ps_cmd = (
-            "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | "
-            "Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' "
-            "-and $_.IPAddress -notlike '198.18.*' } | "
-            "Select-Object -ExpandProperty IPAddress"
-        )
-        res = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps_cmd],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=4,
-        )
-        for line in res.stdout.splitlines():
-            ip = line.strip()
-            if ip and is_allowed_client(ip) and ip not in found_ips:
+        hostname = socket.gethostname()
+        for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
+            ip = str(info[4][0]).strip()
+            if (
+                ip
+                and not ip.startswith("127.")
+                and not ip.startswith("169.254.")
+                and not ip.startswith("198.18.")
+                and is_allowed_client(ip, prefixes)
+                and ip not in found_ips
+            ):
                 found_ips.append(ip)
     except Exception:
         pass
+
     remote_urls: list[dict[str, str]] = []
-    for ip in found_ips[:2]:
+    for ip in found_ips[:3]:
         remote_urls.append(
             {"label": f"局域网 / 隧道 · 出图控制台 ({ip})", "url": f"http://{ip}:{port}/", "kind": "lan"}
         )
@@ -165,7 +139,7 @@ def get_network_urls(port: int) -> list[dict[str, str]]:
 
 
 def extract_png_metadata(path: Path) -> dict[str, Any]:
-    """Pure-Python PNG tEXt/iTXt parser (zero Pillow dependency)."""
+    """Pure-Python PNG tEXt/iTXt/zTXt parser (zero Pillow dependency)."""
     info: dict[str, str] = {}
     try:
         with path.open("rb") as f:
@@ -181,7 +155,7 @@ def extract_png_metadata(path: Path) -> dict[str, Any]:
                     break
                 if ctype in (b"tEXt", b"iTXt", b"zTXt") and length <= 4 * 1024 * 1024:
                     data = f.read(length)
-                    f.read(4)  # CRC
+                    f.read(4)
                     if ctype == b"tEXt":
                         sep = data.find(b"\x00")
                         if sep != -1:
@@ -210,10 +184,11 @@ def extract_png_metadata(path: Path) -> dict[str, Any]:
                                     if p2 != -1:
                                         payload = rest[p2 + 1 :]
                                         try:
-                                            if comp_flag == 1:
-                                                v = zlib.decompress(payload).decode("utf-8", errors="replace")
-                                            else:
-                                                v = payload.decode("utf-8", errors="replace")
+                                            v = (
+                                                zlib.decompress(payload).decode("utf-8", errors="replace")
+                                                if comp_flag == 1
+                                                else payload.decode("utf-8", errors="replace")
+                                            )
                                             info[k] = v
                                         except Exception:
                                             pass
@@ -233,7 +208,7 @@ def extract_png_metadata(path: Path) -> dict[str, Any]:
                 n31 = wf.get("31", {}).get("inputs", {})
                 n5 = wf.get("5", {}).get("inputs", {})
                 loras = []
-                for lid in ("20", "22", "24"):
+                for lid in ("20", "21", "22", "23", "24"):
                     if lid in wf and isinstance(wf[lid], dict):
                         inp = wf[lid].get("inputs", {})
                         if inp.get("lora_name"):
@@ -260,62 +235,6 @@ def extract_png_metadata(path: Path) -> dict[str, Any]:
         except Exception:
             pass
     return {"parsed": parsed, "has_prompt": "prompt" in info}
-
-
-class MetaStore:
-    WATCH_FILES = (
-        AI_ROOT / "gen-system" / "chars.ps1",
-        AI_ROOT / "gen-system" / "chars_auto.ps1",
-        AI_ROOT / "gen-system" / "themes.ps1",
-        AI_ROOT / "gen-system" / "body-profiles.ps1",
-        AI_ROOT / "gen-system" / "操作手册.md",
-    )
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._data: dict[str, Any] | None = None
-        self._sig: tuple[tuple[int, int], ...] | None = None
-
-    def _signature(self) -> tuple[tuple[int, int], ...]:
-        sig = []
-        for p in self.WATCH_FILES:
-            try:
-                st = p.stat()
-                sig.append((st.st_mtime_ns, st.st_size))
-            except OSError:
-                sig.append((0, 0))
-        return tuple(sig)
-
-    def get(self, refresh: bool = False) -> dict[str, Any]:
-        with self._lock:
-            cur_sig = self._signature()
-            if self._data is not None and not refresh and cur_sig == self._sig:
-                return self._data
-            res = subprocess.run(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    str(EXPORT_META_PS1),
-                ],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=30,
-            )
-            if res.returncode != 0:
-                raise RuntimeError(f"export_meta.ps1 failed ({res.returncode}): {res.stderr.strip() or res.stdout.strip()}")
-            text = res.stdout.strip()
-            # In case PowerShell printed anything before JSON, locate first '{'
-            idx = text.find("{")
-            if idx == -1:
-                raise RuntimeError(f"Invalid metadata output: {text[:200]}")
-            self._data = json.loads(text[idx:])
-            self._sig = cur_sig
-            return self._data
 
 
 class EventHub:
@@ -352,10 +271,16 @@ class EventHub:
 
 
 class ComfyController:
+    def __init__(self, config: ConfigManager) -> None:
+        self.config = config
+
+    def _base_url(self) -> str:
+        return str(self.config.get().get("comfy_url") or "http://127.0.0.1:8188").rstrip("/")
+
     def _http_json(self, path: str, method: str = "GET", body: dict[str, Any] | None = None, timeout: float = 2.5) -> Any:
         data = json.dumps(body).encode("utf-8") if body is not None else None
         req = urllib.request.Request(
-            f"{COMFY_URL}{path}",
+            f"{self._base_url()}{path}",
             data=data,
             method=method,
             headers={"Content-Type": "application/json"} if data is not None else {},
@@ -365,9 +290,8 @@ class ComfyController:
             return json.loads(raw) if raw.strip() else {}
 
     def get_status(self) -> dict[str, Any]:
-        # Fast path: check ComfyUI API directly first
         try:
-            stats = self._http_json("/system_stats", timeout=1.8)
+            stats = self._http_json("/system_stats", timeout=2.0)
             qinfo = {}
             try:
                 qinfo = self._http_json("/queue", timeout=1.5)
@@ -381,6 +305,7 @@ class ComfyController:
             return {
                 "state": "ok",
                 "label": "运行中",
+                "comfy_url": self._base_url(),
                 "version": sys_info.get("comfyui_version", ""),
                 "gpu_name": gpu.get("name", ""),
                 "vram_total_gb": round(vram_total / (1024**3), 2) if vram_total else None,
@@ -389,82 +314,48 @@ class ComfyController:
                 "queue_pending": len(qinfo.get("queue_pending", [])),
             }
         except Exception:
-            pass
+            return {
+                "state": "down",
+                "label": "未连接",
+                "comfy_url": self._base_url(),
+                "detail": "请启动本机 ComfyUI，或在「设置」中核对 ComfyUI 地址与启动脚本",
+            }
 
-        # Slow path: inspect process & port to distinguish down vs starting vs alien
-        try:
-            ps = (
-                "$p=@(Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe'\" -ErrorAction SilentlyContinue | "
-                "Where-Object { $_.CommandLine -like '*ComfyUI\\main.py*' });"
-                "$l=@(Get-NetTCPConnection -LocalPort 8188 -State Listen -ErrorAction SilentlyContinue);"
-                "@{proc=$p.Count;pids=($p.ProcessId -join ',');listen=$l.Count;owner=($l.OwningProcess -join ',')} | ConvertTo-Json -Compress"
-            )
-            res = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", ps],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=6,
-            )
-            info = json.loads(res.stdout.strip()) if res.stdout.strip().startswith("{") else {}
-            proc_n = int(info.get("proc", 0) or 0)
-            listen_n = int(info.get("listen", 0) or 0)
-            if proc_n > 0:
-                return {
-                    "state": "starting",
-                    "label": "启动中",
-                    "pids": info.get("pids", ""),
-                    "detail": "正在加载 6.4GB 底模，请勿重复拉起",
-                }
-            if listen_n > 0:
-                return {
-                    "state": "alien",
-                    "label": "端口异常",
-                    "owner": info.get("owner", ""),
-                    "detail": f"8188 端口被非 ComfyUI 进程占用 (PID {info.get('owner', '?')})",
-                }
-            return {"state": "down", "label": "未启动", "detail": "可点击一键拉起服务"}
-        except Exception as exc:
-            return {"state": "down", "label": "未启动", "detail": str(exc)}
+    def get_models(self) -> dict[str, Any]:
+        models = query_comfy_models(self._base_url(), timeout=6.0)
+        return {"ok": True, "comfy_url": self._base_url(), **models}
 
     def start(self) -> dict[str, Any]:
         st = self.get_status()
         if st["state"] == "ok":
             return {"ok": True, "message": "ComfyUI 已在运行中", "status": st}
-        if st["state"] == "starting":
-            return {"ok": False, "message": "ComfyUI 正在启动加载模型，禁止重复拉起（防止双实例抢显存）", "status": st}
-        if st["state"] == "alien":
-            return {"ok": False, "message": st.get("detail", "8188 端口被占用"), "status": st}
-        res = subprocess.run(
-            ["schtasks", "/run", "/tn", os.environ.get("COMFY_AUTOSTART_TASK", "ComfyUI_AutoStart")],
-            capture_output=True,
-            text=True,
-            encoding="gbk",
-            errors="replace",
-            timeout=10,
-        )
-        if res.returncode != 0:
-            return {"ok": False, "message": f"拉起失败: {(res.stderr or res.stdout).strip()}"}
-        return {"ok": True, "message": "已通过计划任务拉起 ComfyUI，热启约 25s / 冷启约 70-90s"}
+
+        cmd_str = str(self.config.get().get("comfy_start_cmd") or "").strip()
+        if not cmd_str:
+            return {
+                "ok": False,
+                "message": "尚未配置 ComfyUI 启动脚本。请点击右上角「⚙ 设置」填入你的 run_nvidia_gpu.bat 路径，或先手动启动 ComfyUI。",
+            }
+
+        try:
+            cand = Path(cmd_str.strip('"'))
+            if cand.is_file():
+                creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+                if cand.suffix.lower() in (".bat", ".cmd"):
+                    subprocess.Popen(["cmd.exe", "/c", str(cand)], cwd=str(cand.parent), creationflags=creationflags)
+                else:
+                    subprocess.Popen([str(cand)], cwd=str(cand.parent), creationflags=creationflags)
+                return {"ok": True, "message": f"已拉起 ComfyUI ({cand.name})，模型加载需约 25–90 秒"}
+
+            parts = shlex.split(cmd_str, posix=False)
+            subprocess.Popen(parts, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+            return {"ok": True, "message": "已执行 ComfyUI 启动命令，请等待服务就绪"}
+        except Exception as exc:
+            return {"ok": False, "message": f"启动 ComfyUI 失败: {exc}"}
 
     def stop(self) -> dict[str, Any]:
-        ps = (
-            "$procs=@(Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe'\" -ErrorAction SilentlyContinue | "
-            "Where-Object { $_.CommandLine -like '*ComfyUI\\main.py*' });"
-            "foreach($p in $procs){ Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue };"
-            "Write-Output $procs.Count"
-        )
-        res = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=10,
-        )
-        cnt = res.stdout.strip()
-        return {"ok": True, "message": f"已停止 {cnt or 0} 个 ComfyUI pythonw 进程"}
+        self.interrupt()
+        return {"ok": True, "message": "已向 ComfyUI 发送中断并清空待跑队列（如需彻底退出请关闭 ComfyUI 窗口）"}
 
     def interrupt(self) -> None:
         try:
@@ -478,18 +369,23 @@ class ComfyController:
 
 
 class JobRunner:
-    RE_JOBS_PATH = re.compile(r"作业表:\s*(.+?\\_work\\jobs\.json)", re.IGNORECASE)
-    RE_OUT_PATH = re.compile(r"输出:\s*([A-Za-z]:\\.+?out\\.+)", re.IGNORECASE)
-    RE_PROGRESS = re.compile(r"(?:^|\s)(\d+)/(\d+)\s+([^\s]+\.png)\s+(\d+)s\s+", re.IGNORECASE)
-    RE_DRY = re.compile(r"DRY\s+(\d+)/(\d+)\s+([^\s]+)\s+", re.IGNORECASE)
-
-    def __init__(self, meta_store: MetaStore, hub: EventHub, comfy: ComfyController) -> None:
-        self.meta_store = meta_store
+    def __init__(
+        self,
+        config: ConfigManager,
+        preset_store: PresetStore,
+        hub: EventHub,
+        comfy: ComfyController,
+        upload_root: Path,
+        refs_root: Path,
+    ) -> None:
+        self.config = config
+        self.preset_store = preset_store
         self.hub = hub
         self.comfy = comfy
+        self.upload_root = upload_root
+        self.refs_root = refs_root
         self._lock = threading.Lock()
-        self._proc: subprocess.Popen[str] | None = None
-        self._stop_requested = False
+        self._stop_event = threading.Event()
         self._state: dict[str, Any] = {
             "running": False,
             "mode": None,
@@ -533,7 +429,7 @@ class JobRunner:
             }
 
     def validate_and_build(self, payload: dict[str, Any]) -> tuple[dict[str, Any], str, dict[str, Any]]:
-        meta = self.meta_store.get()
+        meta = self.preset_store.get()
         valid_chars = {c["key"] for c in meta["chars"]}
         valid_themes = {t["key"] for t in meta["themes"]}
         valid_scenes = {s["key"] for s in meta["scenes"]}
@@ -552,7 +448,7 @@ class JobRunner:
         else:
             themes = [str(x).strip() for x in (payload.get("themes") or []) if str(x).strip()]
             if not themes:
-                themes = ["mixed"]
+                themes = [meta["themes"][0]["key"]] if meta["themes"] else ["portrait"]
             bad_themes = [t for t in themes if t != "roulette" and t not in valid_themes]
             if bad_themes:
                 raise ValueError(f"包含未知主题键名: {', '.join(bad_themes)}")
@@ -582,7 +478,7 @@ class JobRunner:
             if stop_kind == "duration":
                 duration_min = int(payload.get("duration_min", 30))
                 if duration_min < 1 or duration_min > 1439:
-                    raise ValueError("定时时长必须在 1 ~ 1439 分钟（23 小时 59 分）之间")
+                    raise ValueError("定时时长必须在 1 ~ 1439 分钟之间")
                 raw_target = now_ts + duration_min * 60
                 stop_at_ts = math.ceil(raw_target / 60.0) * 60.0
                 if stop_at_ts - now_ts < 45:
@@ -613,7 +509,7 @@ class JobRunner:
                 raise ValueError("张数 Count 必须在 1 ~ 2000 之间")
             stop_time = str(payload.get("stop_time") or "").strip()
             if stop_time and not re.match(r"^(?:[01]\d|2[0-3]):[0-5]\d$", stop_time):
-                raise ValueError("定时停止格式必须为 HH:mm（如 08:55）")
+                raise ValueError("定时停止格式必须为 HH:mm")
 
         seed_raw = payload.get("seed", -1)
         seed = -1 if seed_raw in ("", None) else int(seed_raw)
@@ -625,7 +521,7 @@ class JobRunner:
         if body and body not in valid_bodies:
             raise ValueError(f"未知体态档位: {body}")
         if sfw and body and body != "sfw":
-            raise ValueError("SFW 非性化模式与自定义体态档互斥，请将体态档留空或设为默认")
+            raise ValueError("SFW 安全模式与自定义体态档互斥，请留空或设为默认")
 
         drop_raw = payload.get("drop", "")
         if isinstance(drop_raw, list):
@@ -645,27 +541,6 @@ class JobRunner:
         if lora_str != -1 and (lora_str < 0 or lora_str > 2.0):
             raise ValueError("动作 LoRA 权重必须在 -1（默认）或 0.0 ~ 2.0 之间")
 
-        ref_path = ""
-        cn_type = str(payload.get("cn_type") or "hed/pidi/scribble/ted").strip()
-        cn_strength = float(payload.get("cn_strength", 0.7) or 0.7)
-        cn_end = float(payload.get("cn_end", 1.0) or 1.0)
-
-        ref_spec = payload.get("ref")
-        if isinstance(ref_spec, dict) and ref_spec.get("name"):
-            src = str(ref_spec.get("src") or "uploads")
-            fname = Path(str(ref_spec["name"])).name
-            base_dir = REFS_ROOT if src == "refs" else UPLOAD_ROOT
-            cand = (base_dir / fname).resolve()
-            if not str(cand).startswith(str(base_dir.resolve())) or not cand.is_file():
-                raise ValueError(f"ControlNet 参考图不存在: {fname}")
-            ref_path = str(cand)
-            if cn_type not in VALID_CN_TYPES:
-                raise ValueError(f"不支持的 ControlNet 类型: {cn_type}")
-            if not (0.1 <= cn_strength <= 1.5):
-                raise ValueError("CnStrength 必须在 0.1 ~ 1.5 之间")
-            if not (0.05 <= cn_end <= 1.0):
-                raise ValueError("CnEnd 必须在 0.05 ~ 1.0 之间")
-
         args_obj = {
             "chars": chars,
             "themes": themes,
@@ -678,57 +553,35 @@ class JobRunner:
             "body": body,
             "drop": drops,
             "sfw": sfw,
-            "ref": ref_path,
-            "cn_type": cn_type,
-            "cn_strength": cn_strength,
-            "cn_end": cn_end,
             "cfg": cfg_val,
             "hires_denoise": hires_denoise,
             "lora_str": lora_str,
         }
 
-        cmd_parts = [str(AI_ROOT / "gen.ps1"), "-Char", ",".join(chars), "-Theme", ",".join(themes)]
+        summary_parts = [
+            f"studio-engine --chars {','.join(chars)}",
+            f"--themes {','.join(themes)}",
+            f"--count {count}",
+        ]
         if scenes:
-            cmd_parts += ["-Scene", ",".join(scenes)]
-        cmd_parts += ["-Count", str(count)]
+            summary_parts.append(f"--scenes {','.join(scenes)}")
         if skip_hires:
-            cmd_parts.append("-SkipHires")
+            summary_parts.append("--skip-hires")
         if dry_run:
-            cmd_parts.append("-DryRun")
+            summary_parts.append("--dry-run")
         if sfw:
-            cmd_parts.append("-Sfw")
-        if body:
-            cmd_parts += ["-Body", body]
-        if drops:
-            cmd_parts += ["-Drop", f'"{",".join(drops)}"']
-        if seed >= 0:
-            cmd_parts += ["-Seed", str(seed)]
+            summary_parts.append("--sfw")
         if stop_time:
-            cmd_parts += ["-StopTime", stop_time]
+            summary_parts.append(f"--stop-time {stop_time}")
         if cfg_val > 0:
-            cmd_parts += ["-Cfg", f"{cfg_val:g}"]
-        if hires_denoise > 0:
-            cmd_parts += ["-HiresDenoise", f"{hires_denoise:g}"]
-        if lora_str >= 0:
-            cmd_parts += ["-LoraStr", f"{lora_str:g}"]
-        if ref_path:
-            cmd_parts += [
-                "-Ref",
-                f'"{ref_path}"',
-                "-CnType",
-                f'"{cn_type}"',
-                "-CnStrength",
-                f"{cn_strength:g}",
-                "-CnEnd",
-                f"{cn_end:g}",
-            ]
+            summary_parts.append(f"--cfg {cfg_val:g}")
 
         run_meta = {
             "stop_mode": stop_mode,
             "stop_time": stop_time,
             "stop_at": stop_at_ts,
         }
-        return args_obj, " ".join(cmd_parts), run_meta
+        return args_obj, " ".join(summary_parts), run_meta
 
     def start(self, payload: dict[str, Any]) -> dict[str, Any]:
         args_obj, preview, run_meta = self.validate_and_build(payload)
@@ -740,9 +593,9 @@ class JobRunner:
             if not args_obj["dry_run"]:
                 st = self.comfy.get_status()
                 if st["state"] != "ok":
-                    raise RuntimeError(f"ComfyUI 当前状态为「{st.get('label', st['state'])}」，请先在顶部状态栏拉起 ComfyUI 服务并等其就绪")
+                    raise RuntimeError(f"ComfyUI 当前状态为「{st.get('label', st['state'])}」，请先启动本机 ComfyUI 或点击右上角「⚙ 设置」检查连接")
 
-            self._stop_requested = False
+            self._stop_event.clear()
             init_logs = [{"t": now_str(), "level": "cmd", "text": f"$ {preview}"}]
             if run_meta["stop_mode"] == "time":
                 if args_obj["dry_run"]:
@@ -750,7 +603,7 @@ class JobRunner:
                         {
                             "t": now_str(),
                             "level": "info",
-                            "text": f"提示：按时间停止模式下 DryRun 仅抽样校验 {args_obj['count']} 条配方（正式出图将持续运行至 {run_meta['stop_time']}）。",
+                            "text": f"提示：按时间停止模式下 DryRun 仅抽样校验 {args_obj['count']} 条配方（正式出图将持续至 {run_meta['stop_time']}）。",
                         }
                     )
                 else:
@@ -782,7 +635,11 @@ class JobRunner:
             }
 
         self.hub.broadcast("state", self.snapshot())
-        t = threading.Thread(target=self._run_worker, args=(args_obj,), daemon=True)
+        t = threading.Thread(
+            target=self._run_worker,
+            args=(args_obj, run_meta["stop_at"]),
+            daemon=True,
+        )
         t.start()
         return self.snapshot()
 
@@ -790,24 +647,11 @@ class JobRunner:
         with self._lock:
             if not self._state["running"]:
                 return {"ok": True, "message": "当前没有运行中的任务"}
-            self._stop_requested = True
-            proc = self._proc
             is_gen = self._state["mode"] == "generate"
+            self._stop_event.set()
 
         if is_gen:
             self.comfy.interrupt()
-        if proc and proc.poll() is None:
-            try:
-                subprocess.run(
-                    ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-                    capture_output=True,
-                    timeout=6,
-                )
-            except Exception:
-                try:
-                    proc.terminate()
-                except Exception:
-                    pass
         self._append_log("warn", "已收到手动中断指令，正在停止任务并中断 ComfyUI 当前采样...")
         return {"ok": True, "message": "已发送中断信号"}
 
@@ -818,139 +662,6 @@ class JobRunner:
             if len(self._state["logs"]) > 600:
                 self._state["logs"] = self._state["logs"][-400:]
         self.hub.broadcast("log", entry)
-
-    def _classify_line(self, line: str) -> str:
-        low = line.lower()
-        if "错误：" in line or "queue-fail" in low or "exec-fail" in low or "download-fail" in low or "offline" in low or "timeout" in low:
-            return "error"
-        if "警告：" in line or "提示：" in line:
-            return "warn"
-        if line.startswith("DRY ") or "=== 结束" in line or "=== 到点" in line or "累计" in line:
-            return "ok"
-        return "info"
-
-    def _run_worker(self, args_obj: dict[str, Any]) -> None:
-        tmp_file = TMP_ROOT / f"args_{int(time.time() * 1000)}.json"
-        tmp_file.write_text(json.dumps(args_obj, ensure_ascii=False, indent=2), encoding="utf-8")
-
-        try:
-            proc = subprocess.Popen(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    str(RUN_GEN_PS1),
-                    "-ArgsFile",
-                    str(tmp_file),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-            )
-            with self._lock:
-                self._proc = proc
-
-            assert proc.stdout is not None
-            for raw_line in proc.stdout:
-                line = raw_line.rstrip("\r\n")
-                if not line:
-                    continue
-                lvl = self._classify_line(line)
-                self._append_log(lvl, line)
-
-                # Capture batch directory from jobs.json or final output line
-                m_jobs = self.RE_JOBS_PATH.search(line)
-                if m_jobs:
-                    jobs_path = Path(m_jobs.group(1).strip())
-                    batch_dir = jobs_path.parent.parent
-                    with self._lock:
-                        self._state["batch_dir"] = str(batch_dir)
-                        self._state["batch_name"] = batch_dir.name
-                    self.hub.broadcast("progress", self._progress_payload())
-
-                m_out = self.RE_OUT_PATH.search(line)
-                if m_out:
-                    batch_dir = Path(m_out.group(1).strip())
-                    with self._lock:
-                        self._state["batch_dir"] = str(batch_dir)
-                        self._state["batch_name"] = batch_dir.name
-
-                m_prog = self.RE_PROGRESS.search(line)
-                if m_prog:
-                    idx = int(m_prog.group(1))
-                    tot = int(m_prog.group(2))
-                    fname = m_prog.group(3)
-                    sec = int(m_prog.group(4))
-                    img_item = None
-                    with self._lock:
-                        self._state["done"] = idx
-                        self._state["total"] = tot
-                        bname = self._state["batch_name"]
-                        if bname:
-                            img_item = {
-                                "batch": bname,
-                                "file": fname,
-                                "sec": sec,
-                                "url": f"/api/batches/image?batch={urllib.parse.quote(bname)}&file={urllib.parse.quote(fname)}",
-                            }
-                            self._state["images"].append(img_item)
-                    if img_item:
-                        self.hub.broadcast("image", img_item)
-                    self.hub.broadcast("progress", self._progress_payload())
-
-                m_dry = self.RE_DRY.search(line)
-                if m_dry:
-                    idx = int(m_dry.group(1))
-                    tot = int(m_dry.group(2))
-                    with self._lock:
-                        self._state["done"] = idx
-                        self._state["total"] = tot
-                    self.hub.broadcast("progress", self._progress_payload())
-
-            rc = proc.wait()
-            dry_jobs = []
-            with self._lock:
-                bdir = self._state["batch_dir"]
-            if bdir:
-                jpath = Path(bdir) / "_work" / "jobs.json"
-                if jpath.is_file():
-                    try:
-                        raw_j = json.loads(jpath.read_text(encoding="utf-8-sig"))
-                        dry_jobs = raw_j if isinstance(raw_j, list) else [raw_j]
-                    except Exception:
-                        pass
-
-            with self._lock:
-                self._proc = None
-                self._state["running"] = False
-                self._state["finished_at"] = time.time()
-                self._state["exit_code"] = rc
-                self._state["dry_jobs"] = dry_jobs
-                if self._stop_requested:
-                    self._state["error"] = "任务已手动中断"
-                elif rc != 0:
-                    self._state["error"] = f"脚本退出码 {rc}，请查看上方日志定位原因"
-
-            self.hub.broadcast("done", self.snapshot())
-        except Exception as exc:
-            self._append_log("error", f"执行异常: {exc}")
-            with self._lock:
-                self._proc = None
-                self._state["running"] = False
-                self._state["finished_at"] = time.time()
-                self._state["exit_code"] = -1
-                self._state["error"] = str(exc)
-            self.hub.broadcast("done", self.snapshot())
-        finally:
-            try:
-                tmp_file.unlink(missing_ok=True)
-            except Exception:
-                pass
 
     def _progress_payload(self) -> dict[str, Any]:
         with self._lock:
@@ -967,99 +678,68 @@ class JobRunner:
                 "batch_dir": self._state["batch_dir"],
             }
 
+    def _run_worker(self, args_obj: dict[str, Any], stop_at: float | None) -> None:
+        cfg = self.config.get()
+        presets_raw = self.preset_store.get_raw()
+        out_root = self.config.output_path()
+        engine = BatchEngine(str(cfg.get("comfy_url") or "http://127.0.0.1:8188"))
 
-def is_port_open(host: str, port: int, timeout: float = 0.5) -> bool:
-    try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except OSError:
-        return False
+        def on_batch_created(bdir: Path) -> None:
+            with self._lock:
+                self._state["batch_dir"] = str(bdir)
+                self._state["batch_name"] = bdir.name
+            self.hub.broadcast("progress", self._progress_payload())
 
+        def on_progress(done: int, total: int) -> None:
+            with self._lock:
+                self._state["done"] = done
+                self._state["total"] = total
+            self.hub.broadcast("progress", self._progress_payload())
 
-def ensure_gallery_server() -> dict[str, Any]:
-    url = f"http://127.0.0.1:{GALLERY_PORT}/gallery.html"
-    if is_port_open("127.0.0.1", GALLERY_PORT):
-        return {"ok": True, "started": False, "url": url}
-    script = OUT_ROOT / "_gallery_server.ps1"
-    if not script.is_file():
-        return {"ok": False, "message": f"找不到图库脚本: {script}"}
-    CREATE_NEW_CONSOLE = 0x00000010
-    subprocess.Popen(
-        [
-            "powershell",
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(script),
-            "-StartPort",
-            str(GALLERY_PORT),
-        ],
-        cwd=str(OUT_ROOT),
-        creationflags=CREATE_NEW_CONSOLE,
-    )
-    for _ in range(16):
-        time.sleep(0.25)
-        if is_port_open("127.0.0.1", GALLERY_PORT):
-            return {"ok": True, "started": True, "url": url}
-    return {"ok": True, "started": True, "url": url, "note": "图库服务正在启动中"}
+        def on_image(fname: str, elapsed: int) -> None:
+            img_item = None
+            with self._lock:
+                bname = self._state["batch_name"]
+                if bname:
+                    img_item = {
+                        "batch": bname,
+                        "file": fname,
+                        "sec": elapsed,
+                        "url": f"/api/batches/image?batch={urllib.parse.quote(bname)}&file={urllib.parse.quote(fname)}",
+                    }
+                    self._state["images"].append(img_item)
+            if img_item:
+                self.hub.broadcast("image", img_item)
 
-
-def list_recent_batches(limit: int = 24) -> list[dict[str, Any]]:
-    if not OUT_ROOT.is_dir():
-        return []
-    dirs = []
-    for p in OUT_ROOT.iterdir():
-        if not p.is_dir():
-            continue
-        if p.name.startswith("00_") or p.name.startswith("_"):
-            continue
         try:
-            st = p.stat()
-            dirs.append((st.st_mtime, p))
-        except OSError:
-            continue
-    dirs.sort(key=lambda x: x[0], reverse=True)
-    result = []
-    for mtime, p in dirs[:limit]:
-        imgs = [f for f in p.iterdir() if f.is_file() and f.suffix.lower() in IMAGE_EXTS]
-        result.append(
-            {
-                "name": p.name,
-                "count": len(imgs),
-                "mtime": int(mtime * 1000),
-                "has_jobs": (p / "_work" / "jobs.json").is_file(),
-            }
-        )
-    return result
-
-
-def resolve_batch_dir(batch_name: str) -> Path:
-    clean = Path(batch_name).name
-    if not clean or clean != batch_name or ".." in batch_name:
-        raise ValueError("非法批次目录名")
-    target = (OUT_ROOT / clean).resolve()
-    if not str(target).startswith(str(OUT_ROOT.resolve())) or not target.is_dir():
-        raise FileNotFoundError("批次目录不存在")
-    return target
-
-
-def list_batch_files(batch_name: str) -> dict[str, Any]:
-    bdir = resolve_batch_dir(batch_name)
-    files = []
-    for f in sorted(bdir.iterdir(), key=lambda x: x.name):
-        if f.is_file() and f.suffix.lower() in IMAGE_EXTS:
-            st = f.stat()
-            files.append(
-                {
-                    "batch": bdir.name,
-                    "file": f.name,
-                    "size": st.st_size,
-                    "mtime": int(st.st_mtime * 1000),
-                    "url": f"/api/batches/image?batch={urllib.parse.quote(bdir.name)}&file={urllib.parse.quote(f.name)}",
-                }
+            res = engine.run_batch(
+                args_obj=args_obj,
+                presets_raw=presets_raw,
+                cfg=cfg,
+                output_root=out_root,
+                stop_event=self._stop_event,
+                stop_at=stop_at,
+                on_log=self._append_log,
+                on_batch_created=on_batch_created,
+                on_progress=on_progress,
+                on_image=on_image,
             )
-    return {"batch": bdir.name, "path": str(bdir), "files": files}
+            with self._lock:
+                self._state["running"] = False
+                self._state["finished_at"] = time.time()
+                self._state["exit_code"] = 0 if not self._stop_event.is_set() else 130
+                self._state["dry_jobs"] = res.get("dry_jobs") or []
+                if self._stop_event.is_set():
+                    self._state["error"] = "任务已手动中断"
+            self.hub.broadcast("done", self.snapshot())
+        except Exception as exc:
+            self._append_log("error", f"执行异常: {exc}")
+            with self._lock:
+                self._state["running"] = False
+                self._state["finished_at"] = time.time()
+                self._state["exit_code"] = -1
+                self._state["error"] = str(exc)
+            self.hub.broadcast("done", self.snapshot())
 
 
 class _SHFILEOPSTRUCTW(ctypes.Structure):
@@ -1076,7 +756,10 @@ class _SHFILEOPSTRUCTW(ctypes.Structure):
 
 
 def send_to_recycle_bin(target: Path) -> None:
-    """Move a file to the Windows Recycle Bin (fast, recoverable)."""
+    """Move a file to the Windows Recycle Bin (recoverable)."""
+    if sys.platform != "win32":
+        target.unlink()
+        return
     FO_DELETE = 3
     FOF_SILENT = 0x0004
     FOF_NOCONFIRMATION = 0x0010
@@ -1094,9 +777,9 @@ def send_to_recycle_bin(target: Path) -> None:
 
 
 class FavStore:
-    """Bidirectional favorite store shared with PC gallery.html (~/.comfy_studio_gallery_favs.json)."""
+    """Persistent gallery favorites and synced reading-position marks."""
 
-    def __init__(self, path: Path = GLOBAL_FAV_PATH) -> None:
+    def __init__(self, path: Path) -> None:
         self.path = path
         self._lock = threading.Lock()
 
@@ -1120,6 +803,7 @@ class FavStore:
         return favs, marks
 
     def _write_unlocked(self, favs: set[str], marks: dict[str, list[str]]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"favs": sorted(favs), "marks": marks}
         tmp = self.path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
@@ -1140,11 +824,24 @@ class FavStore:
             self._write_unlocked(favs, marks)
             return enabled
 
+    def get_marks(self, root_leaf: str) -> set[str]:
+        with self._lock:
+            _, marks = self._read_unlocked()
+            return set(marks.get(root_leaf) or [])
+
+    def set_marks(self, root_leaf: str, keys: list[str]) -> list[str]:
+        clean = [str(x).strip() for x in keys if str(x).strip()]
+        with self._lock:
+            favs, marks = self._read_unlocked()
+            marks[root_leaf] = clean
+            self._write_unlocked(favs, marks)
+            return clean
+
 
 class UiPrefsStore:
-    """Cross-device persistent favorite characters & themes (~/.comfy_studio_ui_prefs.json)."""
+    """Persistent favorite characters & themes."""
 
-    def __init__(self, path: Path = UI_PREFS_PATH) -> None:
+    def __init__(self, path: Path) -> None:
         self.path = path
         self._lock = threading.Lock()
 
@@ -1170,6 +867,7 @@ class UiPrefsStore:
         return data
 
     def _write_unlocked(self, data: dict[str, list[str]]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, self.path)
@@ -1200,13 +898,21 @@ class UiPrefsStore:
 
 
 class GalleryManager:
-    """Fast multi-root remote gallery indexer, thumbnailer, and file resolver."""
+    """Fast multi-root remote gallery indexer, thumbnailer, bookmarking, and file resolver."""
 
     CACHE_TTL = 25.0
 
-    def __init__(self, meta_store: MetaStore, fav_store: FavStore) -> None:
-        self.meta_store = meta_store
+    def __init__(
+        self,
+        config: ConfigManager,
+        preset_store: PresetStore,
+        fav_store: FavStore,
+        thumb_cache_root: Path,
+    ) -> None:
+        self.config = config
+        self.preset_store = preset_store
         self.fav_store = fav_store
+        self.thumb_cache_root = thumb_cache_root
         self._lock = threading.Lock()
         self._cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 
@@ -1218,9 +924,14 @@ class GalleryManager:
                 self._cache.clear()
 
     def _root_path(self, root_key: str) -> Path:
-        if root_key not in GALLERY_ROOTS:
-            raise ValueError(f"不支持的图库目录: {root_key}")
-        return GALLERY_ROOTS[root_key]
+        if root_key == "out":
+            return self.config.output_path()
+        if root_key == "archive":
+            ap = self.config.archive_path()
+            if ap is None:
+                return Path("__nonexistent_archive__")
+            return ap
+        raise ValueError(f"不支持的图库目录: {root_key}")
 
     def resolve_item(self, root_key: str, rel_path: str) -> Path:
         base = self._root_path(root_key).resolve()
@@ -1238,7 +949,7 @@ class GalleryManager:
 
     def _get_match_keys(self) -> tuple[list[str], list[str], dict[str, str], dict[str, str]]:
         try:
-            meta = self.meta_store.get()
+            meta = self.preset_store.get()
         except Exception:
             return [], [], {}, {}
         chars = sorted([c["key"] for c in meta.get("chars", [])], key=len, reverse=True)
@@ -1255,9 +966,7 @@ class GalleryManager:
         theme_keys: list[str],
     ) -> tuple[str, str]:
         char_hit = ""
-        # Check filename prefix first (e.g. example_001_00001_.png or sfw_example_...)
         stem = fname_low.rsplit(".", 1)[0]
-        parts = [p for p in re.split(r"[^a-z0-9_]+", stem) if p]
         for ck in char_keys:
             if stem.startswith(ck + "_") or stem == ck or f"_{ck}_" in f"_{stem}_":
                 char_hit = ck
@@ -1271,11 +980,8 @@ class GalleryManager:
 
         theme_hit = ""
         if folder_low:
-            # Folder format usually: yyyyMMdd_HHmm_<char>_<theme>[_2]
-            segs = folder_low.split("/")
-            leaf = segs[-1]
-            tokens = [t for t in re.split(r"[^a-z0-9_]+", leaf) if t]
-            tok_set = set(tokens)
+            leaf = folder_low.split("/")[-1]
+            tok_set = set(t for t in re.split(r"[^a-z0-9_]+", leaf) if t)
             for tk in theme_keys:
                 if tk in tok_set or leaf.endswith("_" + tk) or f"_{tk}_" in leaf:
                     theme_hit = tk
@@ -1299,11 +1005,8 @@ class GalleryManager:
         base_len = len(base_str.rstrip("\\/")) + 1
 
         for dirpath, dirnames, filenames in os.walk(base_str):
-            # Prune skipped/system directories in-place
             dirnames[:] = [
-                d
-                for d in dirnames
-                if d.lower() not in GALLERY_SKIP_DIRS and not d.startswith(".")
+                d for d in dirnames if d.lower() not in GALLERY_SKIP_DIRS and not d.startswith(".")
             ]
             rel_dir = dirpath[base_len:].replace("\\", "/") if len(dirpath) > base_len else ""
             folder_low = rel_dir.lower()
@@ -1344,12 +1047,14 @@ class GalleryManager:
     def get_folders(self, root_key: str, force: bool = False) -> dict[str, Any]:
         items = self._scan_root(root_key, force=force)
         favs = self.fav_store.get_set()
+        mark_set = self.fav_store.get_marks(self._root_path(root_key).name)
         _, _, char_cn, theme_cn = self._get_match_keys()
 
         folder_map: dict[str, dict[str, Any]] = {}
         char_counts: dict[str, int] = {}
         theme_counts: dict[str, int] = {}
         fav_total = 0
+        has_mark = False
 
         for it in items:
             f = it["folder"]
@@ -1366,6 +1071,8 @@ class GalleryManager:
                 theme_counts[it["theme"]] = theme_counts.get(it["theme"], 0) + 1
             if it["fav_key"] in favs:
                 fav_total += 1
+            if not has_mark and it["fav_key"] in mark_set:
+                has_mark = True
 
         folders = sorted(folder_map.values(), key=lambda x: x["mtime"], reverse=True)
         chars = [
@@ -1380,29 +1087,26 @@ class GalleryManager:
             "root": root_key,
             "total": len(items),
             "fav_total": fav_total,
+            "has_mark": has_mark,
             "folders": folders,
             "chars": chars,
             "themes": themes,
         }
 
-    def query_items(
+    def _filter_and_sort(
         self,
-        root_key: str,
+        items: list[dict[str, Any]],
+        favs: set[str],
+        char_cn: dict[str, str],
+        theme_cn: dict[str, str],
         folder: str = "",
         char: str = "",
         theme: str = "",
         q: str = "",
         fav_only: bool = False,
         sort: str = "newest",
-        page: int = 1,
-        page_size: int = 48,
-        force: bool = False,
-    ) -> dict[str, Any]:
-        items = self._scan_root(root_key, force=force)
-        favs = self.fav_store.get_set()
-        _, _, char_cn, theme_cn = self._get_match_keys()
+    ) -> list[dict[str, Any]]:
         ql = q.strip().lower()
-
         filtered: list[dict[str, Any]] = []
         for it in items:
             is_fav = it["fav_key"] in favs
@@ -1434,6 +1138,30 @@ class GalleryManager:
             filtered.sort(key=lambda x: (x["folder"].lower(), x["name"].lower()))
         else:
             filtered.sort(key=lambda x: x["mtime"], reverse=True)
+        return filtered
+
+    def query_items(
+        self,
+        root_key: str,
+        folder: str = "",
+        char: str = "",
+        theme: str = "",
+        q: str = "",
+        fav_only: bool = False,
+        sort: str = "newest",
+        page: int = 1,
+        page_size: int = 48,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        items = self._scan_root(root_key, force=force)
+        favs = self.fav_store.get_set()
+        mark_set = self.fav_store.get_marks(self._root_path(root_key).name)
+        _, _, char_cn, theme_cn = self._get_match_keys()
+
+        filtered = self._filter_and_sort(
+            items, favs, char_cn, theme_cn,
+            folder=folder, char=char, theme=theme, q=q, fav_only=fav_only, sort=sort,
+        )
 
         page_size = max(12, min(120, page_size))
         total = len(filtered)
@@ -1458,6 +1186,7 @@ class GalleryManager:
                     "theme": it["theme"],
                     "theme_cn": theme_cn.get(it["theme"], "") if it["theme"] else "",
                     "is_fav": it["fav_key"] in favs,
+                    "is_mark": it["fav_key"] in mark_set,
                     "thumb_url": f"/api/gallery/thumb?root={root_key}&rel={q_rel}",
                     "full_url": f"/api/gallery/file?root={root_key}&rel={q_rel}",
                     "download_url": f"/api/gallery/file?root={root_key}&rel={q_rel}&download=1",
@@ -1473,13 +1202,57 @@ class GalleryManager:
             "items": out,
         }
 
+    def set_mark(self, root_key: str, rel_path: str, clear: bool = False) -> dict[str, Any]:
+        leaf = self._root_path(root_key).name
+        if clear or not rel_path:
+            self.fav_store.set_marks(leaf, [])
+            return {"ok": True, "cleared": True}
+        src = self.resolve_item(root_key, rel_path)
+        st = src.stat()
+        keys = [f"f:{st.st_size}|{src.name.lower()}", f"s:{rel_path.replace(chr(92), '/').lower()}"]
+        self.fav_store.set_marks(leaf, keys)
+        return {"ok": True, "cleared": False, "rel": rel_path, "keys": keys}
+
+    def locate_mark(
+        self,
+        root_key: str,
+        folder: str = "",
+        char: str = "",
+        theme: str = "",
+        q: str = "",
+        fav_only: bool = False,
+        sort: str = "newest",
+        page_size: int = 48,
+    ) -> dict[str, Any]:
+        items = self._scan_root(root_key)
+        favs = self.fav_store.get_set()
+        mark_set = self.fav_store.get_marks(self._root_path(root_key).name)
+        if not mark_set:
+            return {"found": False, "reason": "empty"}
+        _, _, char_cn, theme_cn = self._get_match_keys()
+        page_size = max(12, min(120, page_size))
+
+        filtered = self._filter_and_sort(
+            items, favs, char_cn, theme_cn,
+            folder=folder, char=char, theme=theme, q=q, fav_only=fav_only, sort=sort,
+        )
+        for idx, it in enumerate(filtered):
+            if it["fav_key"] in mark_set:
+                return {"found": True, "cleared_filters": False, "page": idx // page_size + 1, "rel": it["rel"]}
+
+        all_sorted = self._filter_and_sort(items, favs, char_cn, theme_cn, sort=sort)
+        for idx, it in enumerate(all_sorted):
+            if it["fav_key"] in mark_set:
+                return {"found": True, "cleared_filters": True, "page": idx // page_size + 1, "rel": it["rel"]}
+        return {"found": False, "reason": "missing"}
+
     def get_thumbnail(self, root_key: str, rel_path: str, width: int = 420) -> tuple[Path, str]:
         src = self.resolve_item(root_key, rel_path)
         if PILImage is None:
             return src, mimetypes.guess_type(str(src))[0] or "image/png"
         st = src.stat()
         key = hashlib.sha1(f"{root_key}|{rel_path}|{st.st_mtime_ns}|{st.st_size}|{width}".encode("utf-8")).hexdigest()
-        dest = THUMB_CACHE_ROOT / f"{key}.webp"
+        dest = self.thumb_cache_root / f"{key}.webp"
         if dest.is_file():
             return dest, "image/webp"
         try:
@@ -1520,15 +1293,84 @@ class QuietThreadingHTTPServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+def _list_recent_batches(out_root: Path, limit: int = 24) -> list[dict[str, Any]]:
+    if not out_root.is_dir():
+        return []
+    dirs = []
+    for p in out_root.iterdir():
+        if not p.is_dir() or p.name.startswith("00_") or p.name.startswith("_"):
+            continue
+        try:
+            dirs.append((p.stat().st_mtime, p))
+        except OSError:
+            continue
+    dirs.sort(key=lambda x: x[0], reverse=True)
+    result = []
+    for mtime, p in dirs[:limit]:
+        imgs = [f for f in p.iterdir() if f.is_file() and f.suffix.lower() in IMAGE_EXTS]
+        result.append(
+            {
+                "name": p.name,
+                "count": len(imgs),
+                "mtime": int(mtime * 1000),
+                "has_jobs": (p / "_work" / "jobs.json").is_file(),
+            }
+        )
+    return result
+
+
+def _resolve_batch_dir(out_root: Path, batch_name: str) -> Path:
+    clean = Path(batch_name).name
+    if not clean or clean != batch_name or ".." in batch_name:
+        raise ValueError("非法批次目录名")
+    target = (out_root / clean).resolve()
+    if not str(target).startswith(str(out_root.resolve())) or not target.is_dir():
+        raise FileNotFoundError("批次目录不存在")
+    return target
+
+
+def _list_batch_files(out_root: Path, batch_name: str) -> dict[str, Any]:
+    bdir = _resolve_batch_dir(out_root, batch_name)
+    files = []
+    for f in sorted(bdir.iterdir(), key=lambda x: x.name):
+        if f.is_file() and f.suffix.lower() in IMAGE_EXTS:
+            st = f.stat()
+            files.append(
+                {
+                    "batch": bdir.name,
+                    "file": f.name,
+                    "size": st.st_size,
+                    "mtime": int(st.st_mtime * 1000),
+                    "url": f"/api/batches/image?batch={urllib.parse.quote(bdir.name)}&file={urllib.parse.quote(f.name)}",
+                }
+            )
+    return {"batch": bdir.name, "path": str(bdir), "files": files}
+
+
+def _open_local_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        os.startfile(str(path))
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
+
+
 def make_handler(
-    meta_store: MetaStore,
+    config: ConfigManager,
+    preset_store: PresetStore,
     hub: EventHub,
     comfy: ComfyController,
     runner: JobRunner,
     gallery: GalleryManager,
     prefs_store: UiPrefsStore,
+    ui_root: Path,
+    upload_root: Path,
+    refs_root: Path,
+    data_root: Path,
     port: int,
 ):
+    static_root = ui_root / "static"
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         timeout = 20
@@ -1538,9 +1380,10 @@ def make_handler(
 
         def _check_access(self) -> bool:
             ip = self.client_address[0] if self.client_address else ""
-            if not is_allowed_client(ip):
+            prefixes = config.get().get("allow_ip_prefixes") or []
+            if not is_allowed_client(ip, prefixes):
                 print(f"[{now_str()}] [BLOCKED] 403 <- {ip} {self.path}", flush=True)
-                self._send_json(403, {"error": "访问受限：已启用 IP 白名单，仅允许本机与 UI_ALLOW_PREFIXES 允许的局域网/私网隧道网段访问"})
+                self._send_json(403, {"error": "访问受限：已启用 IP 白名单，仅允许本机与允许的局域网/私网隧道网段访问"})
                 return False
             return True
 
@@ -1593,13 +1436,12 @@ def make_handler(
         def do_HEAD(self) -> None:
             if not self._check_access():
                 return
-            parsed = urllib.parse.urlparse(self.path)
-            path = parsed.path
+            path = urllib.parse.urlparse(self.path).path
             if path in ("/", "/index.html"):
-                self._send_file(UI_ROOT / "index.html", head_only=True)
+                self._send_file(ui_root / "index.html", head_only=True)
                 return
             if path in ("/gallery", "/gallery.html"):
-                self._send_file(UI_ROOT / "gallery.html", head_only=True)
+                self._send_file(ui_root / "gallery.html", head_only=True)
                 return
             if path == "/favicon.ico":
                 self._send_empty(204)
@@ -1629,14 +1471,10 @@ def make_handler(
 
             try:
                 if path in ("/", "/index.html"):
-                    ua = (self.headers.get("User-Agent") or "")[:64]
-                    print(f"[{now_str()}] GET {path} <- {self.client_address[0]} ({ua})", flush=True)
-                    self._send_file(UI_ROOT / "index.html")
+                    self._send_file(ui_root / "index.html")
                     return
                 if path in ("/gallery", "/gallery.html"):
-                    ua = (self.headers.get("User-Agent") or "")[:64]
-                    print(f"[{now_str()}] GET {path} <- {self.client_address[0]} ({ua})", flush=True)
-                    self._send_file(UI_ROOT / "gallery.html")
+                    self._send_file(ui_root / "gallery.html")
                     return
                 if path == "/favicon.ico":
                     self._send_empty(204)
@@ -1646,16 +1484,29 @@ def make_handler(
                     if ".." in rel:
                         self._send_json(403, {"error": "Forbidden"})
                         return
-                    target = (STATIC_ROOT / rel).resolve()
-                    if not str(target).startswith(str(STATIC_ROOT.resolve())):
+                    target = (static_root / rel).resolve()
+                    if not str(target).startswith(str(static_root.resolve())):
                         self._send_json(403, {"error": "Forbidden"})
                         return
                     self._send_file(target)
                     return
 
+                if path == "/api/config":
+                    self._send_json(
+                        200,
+                        {
+                            "version": __version__,
+                            "frozen": is_frozen(),
+                            "data_root": str(data_root),
+                            "presets_file": str(preset_store.path),
+                            "config": config.get(),
+                        },
+                    )
+                    return
+
                 if path == "/api/meta":
                     refresh = qs.get("refresh", ["0"])[0] == "1"
-                    self._send_json(200, meta_store.get(refresh=refresh))
+                    self._send_json(200, preset_store.get(refresh=refresh))
                     return
 
                 if path == "/api/prefs":
@@ -1663,11 +1514,16 @@ def make_handler(
                     return
 
                 if path == "/api/network":
-                    self._send_json(200, {"port": port, "urls": get_network_urls(port)})
+                    prefixes = config.get().get("allow_ip_prefixes") or []
+                    self._send_json(200, {"port": port, "urls": get_network_urls(port, prefixes)})
                     return
 
                 if path == "/api/comfy/status":
                     self._send_json(200, comfy.get_status())
+                    return
+
+                if path == "/api/comfy/models":
+                    self._send_json(200, comfy.get_models())
                     return
 
                 if path == "/api/run/state":
@@ -1676,7 +1532,7 @@ def make_handler(
 
                 if path == "/api/refs":
                     items = []
-                    for src, folder in (("uploads", UPLOAD_ROOT), ("refs", REFS_ROOT)):
+                    for src, folder in (("uploads", upload_root), ("refs", refs_root)):
                         if folder.is_dir():
                             for f in sorted(folder.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
                                 if f.is_file() and f.suffix.lower() in IMAGE_EXTS:
@@ -1694,7 +1550,7 @@ def make_handler(
                 if path == "/api/refs/file":
                     src = qs.get("src", ["uploads"])[0]
                     name = Path(qs.get("name", [""])[0]).name
-                    base = REFS_ROOT if src == "refs" else UPLOAD_ROOT
+                    base = refs_root if src == "refs" else upload_root
                     cand = (base / name).resolve()
                     if not name or not str(cand).startswith(str(base.resolve())) or cand.suffix.lower() not in IMAGE_EXTS:
                         self._send_json(404, {"error": "Not found"})
@@ -1703,18 +1559,18 @@ def make_handler(
                     return
 
                 if path == "/api/batches":
-                    self._send_json(200, {"batches": list_recent_batches()})
+                    self._send_json(200, {"batches": _list_recent_batches(config.output_path())})
                     return
 
                 if path == "/api/batches/files":
                     bname = qs.get("batch", [""])[0]
-                    self._send_json(200, list_batch_files(bname))
+                    self._send_json(200, _list_batch_files(config.output_path(), bname))
                     return
 
                 if path == "/api/batches/image":
                     bname = qs.get("batch", [""])[0]
                     fname = Path(qs.get("file", [""])[0]).name
-                    bdir = resolve_batch_dir(bname)
+                    bdir = _resolve_batch_dir(config.output_path(), bname)
                     cand = (bdir / fname).resolve()
                     if not fname or not str(cand).startswith(str(bdir)) or cand.suffix.lower() not in IMAGE_EXTS:
                         self._send_json(404, {"error": "Not found"})
@@ -1725,7 +1581,7 @@ def make_handler(
                 if path == "/api/batches/meta":
                     bname = qs.get("batch", [""])[0]
                     fname = Path(qs.get("file", [""])[0]).name
-                    bdir = resolve_batch_dir(bname)
+                    bdir = _resolve_batch_dir(config.output_path(), bname)
                     cand = (bdir / fname).resolve()
                     if not fname or not str(cand).startswith(str(bdir)) or not cand.is_file():
                         self._send_json(404, {"error": "Not found"})
@@ -1740,29 +1596,35 @@ def make_handler(
                     return
 
                 if path == "/api/gallery/items":
-                    root_key = qs.get("root", ["out"])[0]
-                    folder = qs.get("folder", [""])[0]
-                    char = qs.get("char", [""])[0]
-                    theme = qs.get("theme", [""])[0]
-                    q_text = qs.get("q", [""])[0]
-                    fav_only = qs.get("fav", ["0"])[0] == "1"
-                    sort = qs.get("sort", ["newest"])[0]
-                    page = int(qs.get("page", ["1"])[0] or "1")
-                    page_size = int(qs.get("page_size", ["48"])[0] or "48")
-                    refresh = qs.get("refresh", ["0"])[0] == "1"
                     self._send_json(
                         200,
                         gallery.query_items(
-                            root_key=root_key,
-                            folder=folder,
-                            char=char,
-                            theme=theme,
-                            q=q_text,
-                            fav_only=fav_only,
-                            sort=sort,
-                            page=page,
-                            page_size=page_size,
-                            force=refresh,
+                            root_key=qs.get("root", ["out"])[0],
+                            folder=qs.get("folder", [""])[0],
+                            char=qs.get("char", [""])[0],
+                            theme=qs.get("theme", [""])[0],
+                            q=qs.get("q", [""])[0],
+                            fav_only=qs.get("fav", ["0"])[0] == "1",
+                            sort=qs.get("sort", ["newest"])[0],
+                            page=int(qs.get("page", ["1"])[0] or "1"),
+                            page_size=int(qs.get("page_size", ["48"])[0] or "48"),
+                            force=qs.get("refresh", ["0"])[0] == "1",
+                        ),
+                    )
+                    return
+
+                if path == "/api/gallery/mark_loc":
+                    self._send_json(
+                        200,
+                        gallery.locate_mark(
+                            root_key=qs.get("root", ["out"])[0],
+                            folder=qs.get("folder", [""])[0],
+                            char=qs.get("char", [""])[0],
+                            theme=qs.get("theme", [""])[0],
+                            q=qs.get("q", [""])[0],
+                            fav_only=qs.get("fav", ["0"])[0] == "1",
+                            sort=qs.get("sort", ["newest"])[0],
+                            page_size=int(qs.get("page_size", ["48"])[0] or "48"),
                         ),
                     )
                     return
@@ -1805,7 +1667,6 @@ def make_handler(
 
                     q = hub.subscribe()
                     try:
-                        # Send initial snapshot immediately
                         init_msg = f"event: state\ndata: {json.dumps(runner.snapshot(), ensure_ascii=False)}\n\n"
                         self.wfile.write(init_msg.encode("utf-8"))
                         self.wfile.flush()
@@ -1835,20 +1696,49 @@ def make_handler(
         def do_POST(self) -> None:
             if not self._check_access():
                 return
-            parsed = urllib.parse.urlparse(self.path)
-            path = parsed.path
+            path = urllib.parse.urlparse(self.path).path
 
             try:
+                if path == "/api/config":
+                    payload = self._read_json_body()
+                    updated = config.update(payload)
+                    gallery.invalidate()
+                    self._send_json(200, {"ok": True, "config": updated})
+                    return
+
+                if path == "/api/presets/char":
+                    payload = self._read_json_body()
+                    meta = preset_store.upsert_character(payload)
+                    self._send_json(200, {"ok": True, "meta": meta})
+                    return
+
+                if path == "/api/presets/char/delete":
+                    payload = self._read_json_body()
+                    meta = preset_store.delete_character(str(payload.get("key") or ""))
+                    self._send_json(200, {"ok": True, "meta": meta})
+                    return
+
+                if path == "/api/system/open_dir":
+                    payload = self._read_json_body()
+                    which = str(payload.get("which") or "output").strip()
+                    if which == "output":
+                        target = config.output_path()
+                    elif which == "presets":
+                        target = preset_store.path.parent
+                    elif which == "data":
+                        target = data_root
+                    else:
+                        raise ValueError("不支持打开的目录类型")
+                    _open_local_dir(target)
+                    self._send_json(200, {"ok": True, "path": str(target)})
+                    return
+
                 if path == "/api/comfy/start":
                     self._send_json(200, comfy.start())
                     return
 
                 if path == "/api/comfy/stop":
                     self._send_json(200, comfy.stop())
-                    return
-
-                if path == "/api/gallery/open":
-                    self._send_json(200, ensure_gallery_server())
                     return
 
                 if path == "/api/gallery/fav":
@@ -1859,6 +1749,18 @@ def make_handler(
                             str(payload.get("root") or "out"),
                             str(payload.get("rel") or ""),
                             bool(payload.get("fav", True)),
+                        ),
+                    )
+                    return
+
+                if path == "/api/gallery/mark":
+                    payload = self._read_json_body()
+                    self._send_json(
+                        200,
+                        gallery.set_mark(
+                            str(payload.get("root") or "out"),
+                            str(payload.get("rel") or ""),
+                            clear=bool(payload.get("clear", False)),
                         ),
                     )
                     return
@@ -1904,7 +1806,7 @@ def make_handler(
                     safe = sanitize_filename(raw_name)
                     stamp = time.strftime("%Y%m%d_%H%M%S")
                     final_name = f"cn_{stamp}_{safe}"
-                    dest = UPLOAD_ROOT / final_name
+                    dest = upload_root / final_name
                     dest.write_bytes(self.rfile.read(length))
                     self._send_json(
                         200,
@@ -1928,61 +1830,102 @@ def make_handler(
     return Handler
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="ComfyUI Batch Studio Web Console")
-    parser.add_argument("--host", default="0.0.0.0", help="监听地址（默认 0.0.0.0，配合 IP 白名单支持局域网与私网隧道访问）")
-    parser.add_argument("--port", type=int, default=8192, help="起始端口（默认 8192）")
-    parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
-    parser.add_argument("--strict-port", action="store_true", help="仅绑定指定端口，若已被占用则直接退出（防止后台重复多开）")
-    args = parser.parse_args()
+def create_app_server(
+    host: str = "0.0.0.0",
+    port: int | None = None,
+    strict_port: bool = False,
+    data_root: Path | None = None,
+) -> tuple[QuietThreadingHTTPServer, int, dict[str, Any]]:
+    """Build and bind the HTTP/SSE server; reusable by both CLI and Windows Tray app."""
+    droot = data_root or get_data_root()
+    ui_root = get_ui_root()
+    upload_root = droot / "_uploads"
+    refs_root = droot / "refs"
+    thumb_root = droot / "_thumb_cache"
+    for p in (upload_root, refs_root, thumb_root):
+        p.mkdir(parents=True, exist_ok=True)
 
-    meta_store = MetaStore()
+    config = ConfigManager(droot / "config.json")
+    preset_store = PresetStore(config, droot / "presets" / "presets.json")
     hub = EventHub()
-    comfy = ComfyController()
-    runner = JobRunner(meta_store, hub, comfy)
-    fav_store = FavStore()
-    gallery = GalleryManager(meta_store, fav_store)
-    prefs_store = UiPrefsStore()
+    comfy = ComfyController(config)
+    runner = JobRunner(config, preset_store, hub, comfy, upload_root, refs_root)
+    fav_store = FavStore(droot / "gallery_favs.json")
+    gallery = GalleryManager(config, preset_store, fav_store, thumb_root)
+    prefs_store = UiPrefsStore(droot / "ui_prefs.json")
 
-    # Pre-warm metadata cache
-    print("正在加载 gen-system 角色与主题词表...", flush=True)
-    try:
-        meta = meta_store.get(refresh=True)
-        print(
-            f"词表已就绪：角色 {len(meta['chars'])} 个 / 主题 {len(meta['themes'])} 个 / 场景 {len(meta['scenes'])} 个 / 体态 {len(meta['bodies'])} 档",
-            flush=True,
-        )
-    except Exception as exc:
-        print(f"[WARN] 预加载词表失败，将在首次请求重试: {exc}", flush=True)
+    start_port = port if port is not None else int(config.get().get("port", 8192))
+    port_range = [start_port] if strict_port else list(range(start_port, start_port + 20))
 
-    httpd: ThreadingHTTPServer | None = None
-    bound_port = args.port
-    port_range = [args.port] if args.strict_port else list(range(args.port, args.port + 20))
+    httpd: QuietThreadingHTTPServer | None = None
+    bound_port = start_port
     for p in port_range:
         try:
-            handler_cls = make_handler(meta_store, hub, comfy, runner, gallery, prefs_store, p)
-            httpd = QuietThreadingHTTPServer((args.host, p), handler_cls)
+            handler_cls = make_handler(
+                config=config,
+                preset_store=preset_store,
+                hub=hub,
+                comfy=comfy,
+                runner=runner,
+                gallery=gallery,
+                prefs_store=prefs_store,
+                ui_root=ui_root,
+                upload_root=upload_root,
+                refs_root=refs_root,
+                data_root=droot,
+                port=p,
+            )
+            httpd = QuietThreadingHTTPServer((host, p), handler_cls)
             bound_port = p
             break
         except OSError:
             continue
 
     if httpd is None:
-        if args.strict_port:
-            print(f"[INFO] 端口 {args.port} 已被占用（服务可能已在运行），退出以避免重复实例。", file=sys.stderr)
-            return 0
-        print(f"[ERROR] 无法绑定端口 {args.port}..{args.port + 19}", file=sys.stderr)
-        return 1
+        raise OSError(f"无法绑定端口 {start_port}" + ("" if strict_port else f"..{start_port + 19}"))
 
-    urls = get_network_urls(bound_port)
+    ctx = {
+        "config": config,
+        "preset_store": preset_store,
+        "hub": hub,
+        "comfy": comfy,
+        "runner": runner,
+        "gallery": gallery,
+        "prefs_store": prefs_store,
+        "data_root": droot,
+    }
+    return httpd, bound_port, ctx
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=f"{APP_NAME} v{__version__} Web Console")
+    parser.add_argument("--host", default="0.0.0.0", help="监听地址（默认 0.0.0.0）")
+    parser.add_argument("--port", type=int, default=None, help="监听端口（默认读取 config.json，初始 8192）")
+    parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
+    parser.add_argument("--strict-port", action="store_true", help="仅绑定指定端口，若被占用则直接退出")
+    args = parser.parse_args()
+
+    try:
+        httpd, bound_port, ctx = create_app_server(
+            host=args.host,
+            port=args.port,
+            strict_port=args.strict_port,
+        )
+    except OSError as exc:
+        print(f"[INFO/ERROR] {exc}", file=sys.stderr)
+        return 0 if args.strict_port else 1
+
+    cfg = ctx["config"].get()
+    urls = get_network_urls(bound_port, cfg.get("allow_ip_prefixes") or [])
     print("=" * 56)
-    print("  ComfyUI Batch Studio — Web Console Started")
+    print(f"  {APP_NAME} v{__version__} — Web Console Started")
+    print(f"  数据目录           : {ctx['data_root']}")
     for u in urls:
         print(f"  {u['label']:<18} : {u['url']}")
-    print("  按 Ctrl+C 或关闭此窗口即可退出")
+    print("  按 Ctrl+C 关闭")
     print("=" * 56, flush=True)
 
-    if not args.no_browser:
+    if not args.no_browser and cfg.get("auto_open_browser", True):
         threading.Timer(0.6, lambda: webbrowser.open(f"http://127.0.0.1:{bound_port}/")).start()
 
     try:

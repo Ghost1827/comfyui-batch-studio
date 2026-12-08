@@ -54,7 +54,25 @@
 .gf-left-tools {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mark-jump-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  padding: 4px 10px;
+}
+
+.mark-jump-btn.has {
+  color: var(--sfw);
+  border-color: rgba(78, 168, 222, 0.55);
+  background: var(--sfw-soft);
+}
+
+.mark-jump-btn.has:hover {
+  background: rgba(78, 168, 222, 0.24);
+  color: #82c8f5;
 }
 
 .fav-filter-check {
@@ -88,6 +106,20 @@
 .g-card:hover {
   border-color: var(--accent-border);
   transform: translateY(-2px);
+}
+
+.g-card.marked {
+  border-color: var(--sfw);
+  box-shadow: 0 0 0 1px var(--sfw);
+}
+
+@keyframes markPulse {
+  0%, 100% { box-shadow: 0 0 0 2px var(--sfw); }
+  50% { box-shadow: 0 0 0 5px rgba(78, 168, 222, 0.45); }
+}
+
+.g-card.mark-flash {
+  animation: markPulse 0.75s ease 2;
 }
 
 .g-thumb-btn {
@@ -135,6 +167,38 @@
   background: rgba(229, 149, 58, 0.25);
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.g-mark-btn {
+  position: absolute;
+  top: 7px;
+  right: 45px;
+  z-index: 2;
+  width: 32px;
+  height: 32px;
+  border-radius: 99px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(11, 12, 14, 0.68);
+  color: var(--text-2);
+  font-size: 0.875rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.86;
+  transition: background-color 150ms var(--ease), color 150ms var(--ease), border-color 150ms var(--ease), opacity 150ms var(--ease);
+}
+
+.g-mark-btn:hover {
+  background: rgba(11, 12, 14, 0.92);
+  color: var(--text);
+  opacity: 1;
+}
+
+.g-mark-btn.active {
+  opacity: 1;
+  background: rgba(20, 34, 52, 0.9);
+  border-color: var(--sfw);
+  color: var(--sfw);
 }
 
 .g-card-foot {
@@ -259,6 +323,12 @@
   border-color: var(--accent-border);
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.g-lb-actions .is-marked {
+  border-color: rgba(78, 168, 222, 0.55);
+  background: var(--sfw-soft);
+  color: var(--sfw);
 }
 
 .g-lb-folder {

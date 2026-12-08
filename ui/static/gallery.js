@@ -13,6 +13,8 @@
     pages: 1,
     total: 0,
     favTotal: 0,
+    hasMark: false,
+    pendingHighlightRel: '',
     items: [],
     lbIndex: -1,
   };
@@ -47,6 +49,8 @@
     const qs = new URLSearchParams({ root: state.root, refresh: force ? '1' : '0' });
     const data = await api(`/api/gallery/folders?${qs}`);
     state.favTotal = data.fav_total || 0;
+    state.hasMark = Boolean(data.has_mark);
+    updateJumpMarkBtn();
 
     const fSel = $('gfFolder');
     const prevF = state.folder;
@@ -107,10 +111,18 @@
       state.total = data.total || 0;
       state.page = data.page || 1;
       state.pages = data.pages || 1;
+      state.hasMark = Boolean(data.has_mark);
+      updateJumpMarkBtn();
       renderGrid();
     } catch (err) {
       grid.innerHTML = `<div class="g-empty">加载失败：${escHtml(err.message)}</div>`;
     }
+  }
+
+  function updateJumpMarkBtn() {
+    const btn = $('btnJumpMark');
+    if (!btn) return;
+    btn.classList.toggle('has', Boolean(state.hasMark));
   }
 
   function renderGrid() {
@@ -126,7 +138,8 @@
     grid.innerHTML = state.items
       .map((it, idx) => {
         const label = [it.char_cn || it.char, it.theme].filter(Boolean).join(' · ') || it.name;
-        return `<article class="g-card" data-idx="${idx}">
+        return `<article class="g-card ${it.is_marked ? 'marked' : ''}" data-idx="${idx}" data-rel="${escHtml(it.rel)}">
+          <button type="button" class="g-mark-btn ${it.is_marked ? 'active' : ''}" data-mark-idx="${idx}" title="${it.is_marked ? '已标记看到这里（点击取消）' : '标记上次看到这里'}" aria-label="标记位置">🔖</button>
           <button type="button" class="g-fav-btn ${it.is_fav ? 'active' : ''}" data-fav-idx="${idx}" aria-label="收藏切换">${it.is_fav ? '★' : '☆'}</button>
           <button type="button" class="g-thumb-btn" data-open-idx="${idx}">
             <img src="${escHtml(it.thumb_url)}" alt="${escHtml(it.name)}" loading="lazy" />
@@ -143,6 +156,21 @@
     $('pagerInfo').textContent = `第 ${state.page} / ${state.pages} 页`;
     $('btnPrevPage').disabled = state.page <= 1;
     $('btnNextPage').disabled = state.page >= state.pages;
+
+    if (state.pendingHighlightRel) {
+      const targetRel = state.pendingHighlightRel;
+      state.pendingHighlightRel = '';
+      const targetIdx = state.items.findIndex((x) => x.rel === targetRel);
+      if (targetIdx >= 0) {
+        const card = grid.querySelector(`[data-idx="${targetIdx}"]`);
+        if (card) {
+          card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          card.classList.remove('mark-flash');
+          void card.offsetWidth;
+          card.classList.add('mark-flash');
+        }
+      }
+    }
   }
 
   async function toggleFav(idx) {
@@ -176,6 +204,104 @@
     btn.textContent = isFav ? '★ 已收藏' : '☆ 收藏';
   }
 
+  function updateLightboxMarkBtn(isMarked) {
+    const btn = $('btnLbMark');
+    if (!btn) return;
+    btn.classList.toggle('is-marked', Boolean(isMarked));
+    btn.textContent = isMarked ? '🔖 已标记位置' : '🔖 标记位置';
+  }
+
+  async function toggleMark(idx) {
+    const it = state.items[idx];
+    if (!it) return;
+    const next = !it.is_marked;
+    try {
+      await api('/api/gallery/mark', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ root: it.root, rel: it.rel, mark: next }),
+      });
+      state.items.forEach((x, i) => {
+        x.is_marked = next && i === idx;
+      });
+      state.hasMark = next;
+      updateJumpMarkBtn();
+      $('galleryGrid').querySelectorAll('.g-card').forEach((card) => {
+        const ci = Number(card.dataset.idx);
+        const m = Boolean(state.items[ci]?.is_marked);
+        card.classList.toggle('marked', m);
+        const mb = card.querySelector('.g-mark-btn');
+        if (mb) {
+          mb.classList.toggle('active', m);
+          mb.title = m ? '已标记看到这里（点击取消）' : '标记上次看到这里';
+        }
+      });
+      if (state.lbIndex === idx) updateLightboxMarkBtn(next);
+      toast(next ? `已标记看到这里：${it.name}（与电脑图库互通）` : '已取消位置标记', 'ok');
+    } catch (err) {
+      toast(`标记失败：${err.message}`, 'error');
+    }
+  }
+
+  async function jumpToMark() {
+    const qs = new URLSearchParams({
+      root: state.root,
+      folder: state.folder,
+      char: state.char,
+      theme: state.theme,
+      q: state.q,
+      fav: state.favOnly ? '1' : '0',
+      sort: state.sort,
+      page_size: '48',
+    });
+    try {
+      const res = await api(`/api/gallery/mark_loc?${qs}`);
+      if (!res.has_mark) {
+        toast('当前目录还没设置标记，点卡片右上角 🔖 或大图点「标记位置」即可记录', 'info');
+        return;
+      }
+      if (!res.found) {
+        toast('上次标记的图片已不在当前目录中（可能已删除或移至另一目录）', 'error');
+        return;
+      }
+      if (res.cleared_filters) {
+        state.folder = '';
+        state.char = '';
+        state.theme = '';
+        state.q = '';
+        state.favOnly = false;
+        $('gfSearch').value = '';
+        $('gfFolder').value = '';
+        $('gfChar').value = '';
+        $('gfTheme').value = '';
+        $('chkFavOnly').checked = false;
+      }
+      const needReload = res.cleared_filters || state.page !== res.page;
+      state.page = res.page;
+      if (needReload) {
+        state.pendingHighlightRel = res.rel;
+        await loadItems(false);
+      } else {
+        const idx = state.items.findIndex((x) => x.rel === res.rel);
+        const card = idx >= 0 ? $('galleryGrid').querySelector(`[data-idx="${idx}"]`) : null;
+        if (card) {
+          card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          card.classList.remove('mark-flash');
+          void card.offsetWidth;
+          card.classList.add('mark-flash');
+        }
+      }
+      toast(
+        res.cleared_filters
+          ? `已清空筛选并定位到标记（第 ${res.page} 页）：${res.name}`
+          : `已定位到上次看到的位置（第 ${res.page} 页）：${res.name}`,
+        'ok'
+      );
+    } catch (err) {
+      toast(`定位标记失败：${err.message}`, 'error');
+    }
+  }
+
   async function openLightbox(idx) {
     if (idx < 0 || idx >= state.items.length) return;
     state.lbIndex = idx;
@@ -183,11 +309,12 @@
     $('gLightbox').hidden = false;
     $('gLbImg').src = it.full_url;
     $('gLbTitle').textContent = it.name;
-    $('gLbFolder').textContent = `${it.root === 'out' ? 'out' : 'archive'} / ${it.folder}`;
+    $('gLbFolder').textContent = `${it.root === 'out' ? 'E:\\AI\\out' : 'F:\\AI-Output'} / ${it.folder}`;
     $('gLbCounter').textContent = `${idx + 1} / ${state.items.length}`;
     $('btnLbDownload').href = it.download_url;
     $('btnLbDownload').setAttribute('download', it.name);
     updateLightboxFavBtn(it.is_fav);
+    updateLightboxMarkBtn(it.is_marked);
     $('btnLbPrev').disabled = idx <= 0;
     $('btnLbNext').disabled = idx >= state.items.length - 1;
 
@@ -315,6 +442,7 @@
       state.page = 1;
       loadItems(false);
     });
+    $('btnJumpMark').onclick = jumpToMark;
     $('btnResetFilters').onclick = () => {
       state.folder = '';
       state.char = '';
@@ -348,6 +476,12 @@
     };
 
     $('galleryGrid').addEventListener('click', (e) => {
+      const markBtn = e.target.closest('[data-mark-idx]');
+      if (markBtn) {
+        e.stopPropagation();
+        toggleMark(Number(markBtn.dataset.markIdx));
+        return;
+      }
       const favBtn = e.target.closest('[data-fav-idx]');
       if (favBtn) {
         e.stopPropagation();
@@ -363,6 +497,7 @@
     $('btnLbPrev').onclick = () => openLightbox(state.lbIndex - 1);
     $('btnLbNext').onclick = () => openLightbox(state.lbIndex + 1);
     $('btnLbFav').onclick = () => toggleFav(state.lbIndex);
+    $('btnLbMark').onclick = () => toggleMark(state.lbIndex);
     $('btnLbTrash').onclick = trashCurrent;
 
     document.addEventListener('keydown', (e) => {
@@ -370,6 +505,8 @@
       if (e.key === 'Escape') { $('gLightbox').hidden = true; state.lbIndex = -1; }
       else if (e.key === 'ArrowLeft') openLightbox(state.lbIndex - 1);
       else if (e.key === 'ArrowRight') openLightbox(state.lbIndex + 1);
+      else if (e.key === 'm' || e.key === 'M') toggleMark(state.lbIndex);
+      else if (e.key === 's' || e.key === 'S') toggleFav(state.lbIndex);
     });
 
     // Touch swipe in lightbox for phone

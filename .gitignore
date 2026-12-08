@@ -36,3 +36,11 @@ Thumbs.db
 # Explicit tiny PWA app icons only
 !ui/static/icon-192.png
 !ui/static/icon-512.png
+
+# Build & runtime data artifacts
+.build_venv/
+build/work/
+build/app.ico
+dist/
+_userdata/
+*.exe

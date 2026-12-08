@@ -39,8 +39,9 @@
               <div class="popover-list" id="remoteUrlList"></div>
             </div>
           </div>
-          <button type="button" class="nav-btn" id="btnRefreshMeta" title="重新读取 chars.ps1 与 themes.ps1">刷新词表</button>
+          <button type="button" class="nav-btn" id="btnRefreshMeta" title="重新读取预设词表">刷新词表</button>
           <button type="button" class="nav-btn fav-nav-btn" id="btnToggleFavView" aria-pressed="false" title="查看我的收藏角色与主题">★ 收藏 <span class="fav-nav-badge" id="favNavCount" hidden>0</span></button>
+          <button type="button" class="nav-btn" id="btnOpenSettings" title="配置 ComfyUI、默认底模与输出目录">⚙ 设置</button>
           <button type="button" class="nav-btn accent-link" id="btnOpenGallery">打开图库</button>
         </div>
       </div>
@@ -103,6 +104,7 @@
             <span class="panel-count" id="charSelectedSummary">未选角色</span>
           </div>
           <div class="panel-head-actions">
+            <button type="button" class="text-btn" id="btnAddChar">+ 添加角色</button>
             <button type="button" class="text-btn" id="btnQuickDefault">选首个角色</button>
             <button type="button" class="text-btn" id="btnClearChars">清空</button>
           </div>
@@ -115,8 +117,9 @@
           <div class="segmented" id="charBodyFilter" role="tablist" aria-label="按体态筛选角色">
             <button type="button" class="seg-item active" data-body="all">全部</button>
             <button type="button" class="seg-item" data-body="fav">★ 收藏</button>
-            <button type="button" class="seg-item" data-body="teen">少女</button>
-            <button type="button" class="seg-item" data-body="adult">成年</button>
+            <button type="button" class="seg-item" data-body="standard">标准</button>
+            <button type="button" class="seg-item" data-body="petite">娇小</button>
+            <button type="button" class="seg-item" data-body="mature">成年</button>
           </div>
           <label class="inline-check" title="显示 chars_auto.ps1 自动导入的 hf_* 角色">
             <input type="checkbox" id="chkShowAutoChars" />
@@ -526,9 +529,161 @@
     </div>
   </div>
 
+  <!-- Settings & First-Run Setup Wizard Modal -->
+  <div class="studio-modal" id="settingsModal" hidden role="dialog" aria-modal="true" aria-label="系统设置与首次配置向导">
+    <div class="studio-modal-backdrop" id="settingsBackdrop"></div>
+    <div class="studio-modal-dialog">
+      <div class="studio-modal-head">
+        <div>
+          <h2 id="settingsModalTitle">系统设置</h2>
+          <p class="studio-modal-sub" id="settingsModalSub">连接本机 ComfyUI，选择默认底模与出图目录即可开始批量出图。</p>
+        </div>
+        <button type="button" class="text-btn" id="btnCloseSettings">关闭</button>
+      </div>
+
+      <div class="studio-modal-body">
+        <div class="setup-section">
+          <div class="setup-sec-title">1. ComfyUI 服务连接</div>
+          <div class="setup-row">
+            <label class="setup-label" for="cfgComfyUrl">ComfyUI 地址</label>
+            <div class="setup-inline">
+              <input type="text" class="text-input" id="cfgComfyUrl" placeholder="http://127.0.0.1:8188" />
+              <button type="button" class="btn-secondary compact-btn" id="btnProbeComfy">一键探测模型</button>
+            </div>
+            <div class="setup-hint" id="cfgProbeStatus">点击「一键探测模型」自动检测 ComfyUI 状态并读取已安装的底模、VAE 与 LoRA。</div>
+          </div>
+          <div class="setup-row">
+            <label class="setup-label" for="cfgStartCmd">本机 ComfyUI 启动脚本路径（可选）</label>
+            <input type="text" class="text-input" id="cfgStartCmd" placeholder="例：D:\ComfyUI_windows_portable\run_nvidia_gpu.bat" />
+            <div class="setup-hint">填写后，顶部状态栏可直接一键拉起本机 ComfyUI。</div>
+          </div>
+        </div>
+
+        <div class="setup-section">
+          <div class="setup-sec-title">2. 默认底模（Checkpoint）与 VAE</div>
+          <div class="setup-grid-2">
+            <div class="setup-row">
+              <label class="setup-label" for="cfgCheckpoint">默认底模</label>
+              <select class="select-input" id="cfgCheckpoint">
+                <option value="">自动选用 ComfyUI 首个可用底模</option>
+              </select>
+            </div>
+            <div class="setup-row">
+              <label class="setup-label" for="cfgVae">VAE 设置</label>
+              <select class="select-input" id="cfgVae">
+                <option value="embedded">使用底模内置 VAE（推荐）</option>
+              </select>
+            </div>
+          </div>
+          <div class="setup-grid-2">
+            <div class="setup-row">
+              <label class="setup-label" for="cfgDefaultCfg">默认 CFG（SDXL/Illustrious 建议 5.0）</label>
+              <input type="number" class="text-input" id="cfgDefaultCfg" min="1" max="15" step="0.5" value="5.0" />
+            </div>
+            <div class="setup-row">
+              <label class="setup-label" for="cfgDefaultDenoise">默认 Hires 重绘幅度</label>
+              <input type="number" class="text-input" id="cfgDefaultDenoise" min="0.1" max="0.95" step="0.05" value="0.45" />
+            </div>
+          </div>
+        </div>
+
+        <div class="setup-section">
+          <div class="setup-sec-title">3. 出图目录与局域网白名单</div>
+          <div class="setup-row">
+            <label class="setup-label" for="cfgOutputDir">图片输出目录</label>
+            <div class="setup-inline">
+              <input type="text" class="text-input" id="cfgOutputDir" />
+              <button type="button" class="btn-secondary compact-btn" id="btnOpenOutDir">打开目录</button>
+            </div>
+          </div>
+          <div class="setup-row">
+            <label class="setup-label" for="cfgArchiveDir">历史归档目录（可选，供远程图库切换浏览）</label>
+            <input type="text" class="text-input" id="cfgArchiveDir" placeholder="留空则仅显示主输出目录" />
+          </div>
+          <div class="setup-row">
+            <label class="setup-label" for="cfgAllowPrefixes">允许远程访问的 IP 网段前缀（逗号分隔）</label>
+            <input type="text" class="text-input" id="cfgAllowPrefixes" placeholder="192.168., 10., 172.16., 100." />
+            <div class="setup-hint">本机 127.0.0.1 始终放行；局域网/EasyTier/Tailscale 手机远程访问需匹配上述前缀。</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="studio-modal-foot">
+        <button type="button" class="text-btn" id="btnOpenPresetsDir">打开预设文件夹</button>
+        <div class="studio-modal-foot-right">
+          <button type="button" class="btn-secondary compact-btn" id="btnCancelSettings">取消</button>
+          <button type="button" class="btn-primary compact-btn" id="btnSaveSettings">保存配置并就绪</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Custom Character Preset Modal -->
+  <div class="studio-modal" id="charModal" hidden role="dialog" aria-modal="true" aria-label="添加角色预设">
+    <div class="studio-modal-backdrop" id="charModalBackdrop"></div>
+    <div class="studio-modal-dialog studio-modal-sm">
+      <div class="studio-modal-head">
+        <div>
+          <h2>添加 / 更新角色预设</h2>
+          <p class="studio-modal-sub">可直接从 ComfyUI 选择 LoRA，或留空作为纯底模角色保存。</p>
+        </div>
+        <button type="button" class="text-btn" id="btnCloseCharModal">关闭</button>
+      </div>
+      <div class="studio-modal-body">
+        <div class="setup-grid-2">
+          <div class="setup-row">
+            <label class="setup-label" for="charKeyInput">角色键名（英文字母/数字）*</label>
+            <input type="text" class="text-input" id="charKeyInput" placeholder="如: alice" />
+          </div>
+          <div class="setup-row">
+            <label class="setup-label" for="charCnInput">显示名称</label>
+            <input type="text" class="text-input" id="charCnInput" placeholder="如: 爱丽丝" />
+          </div>
+        </div>
+        <div class="setup-grid-2">
+          <div class="setup-row">
+            <label class="setup-label" for="charLoraSelect">绑定 LoRA（可选）</label>
+            <select class="select-input" id="charLoraSelect">
+              <option value="">不使用 LoRA（纯底模）</option>
+            </select>
+          </div>
+          <div class="setup-row">
+            <label class="setup-label" for="charStrInput">LoRA 权重</label>
+            <input type="number" class="text-input" id="charStrInput" min="0" max="2" step="0.05" value="0.85" />
+          </div>
+        </div>
+        <div class="setup-row">
+          <label class="setup-label" for="charTrigInput">触发词（Trigger Words，可选）</label>
+          <input type="text" class="text-input" id="charTrigInput" placeholder="如: alice_character" />
+        </div>
+        <div class="setup-row">
+          <label class="setup-label" for="charLookInput">外观特征词（发色、瞳色、服饰）</label>
+          <input type="text" class="text-input" id="charLookInput" placeholder="如: silver hair, blue eyes, white dress" />
+        </div>
+        <div class="setup-row">
+          <label class="setup-label" for="charBodySelect">体态档位</label>
+          <select class="select-input" id="charBodySelect">
+            <option value="standard">标准少女 (standard)</option>
+            <option value="petite">娇小体型 (petite)</option>
+            <option value="mature">成年高挑 (mature)</option>
+            <option value="sfw">中性通用 (sfw)</option>
+          </select>
+        </div>
+      </div>
+      <div class="studio-modal-foot">
+        <span></span>
+        <div class="studio-modal-foot-right">
+          <button type="button" class="btn-secondary compact-btn" id="btnCancelCharModal">取消</button>
+          <button type="button" class="btn-primary compact-btn" id="btnSaveCharModal">保存角色</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast container -->
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
   <script src="/static/app.js"></script>
+  <script src="/static/setup.js"></script>
 </body>
 </html>

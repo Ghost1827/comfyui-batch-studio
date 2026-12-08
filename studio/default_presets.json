@@ -1,0 +1,231 @@
+{
+  "quality_prefix": "masterpiece, best quality, newest, absurdres, highres, very aesthetic",
+  "base_negative": "lowres, worst quality, low quality, bad quality, bad anatomy, bad hands, extra digits, fewer digits, missing fingers, extra limbs, malformed limbs, mutated hands, fused fingers, poorly drawn hands, poorly drawn face, watermark, signature, username, text, logo, blurry, jpeg artifacts, monochrome, comic, 4koma",
+  "bodies": {
+    "standard": {
+      "cn": "标准少女",
+      "desc": "Standard anime proportions",
+      "pos": "1girl, solo",
+      "neg": ""
+    },
+    "petite": {
+      "cn": "娇小体型",
+      "desc": "Petite youthful build",
+      "pos": "1girl, solo, petite, slender",
+      "neg": ""
+    },
+    "mature": {
+      "cn": "成年高挑",
+      "desc": "Tall mature proportions",
+      "pos": "1girl, solo, mature female, tall, graceful figure",
+      "neg": ""
+    },
+    "sfw": {
+      "cn": "中性通用",
+      "desc": "Neutral SFW portrait framing",
+      "pos": "1girl, solo",
+      "neg": "nsfw, nude, explicit"
+    }
+  },
+  "scenes": {
+    "blinds": {
+      "cn": "室内百叶窗 · 条纹光斑",
+      "tags": "indoors, window blinds, venetian blinds, striped sunlight shadows, dramatic lighting, moody atmosphere"
+    },
+    "spotlight": {
+      "cn": "暗场单一顶光 · 棚拍轮廓",
+      "tags": "dark studio background, single overhead spotlight, rim lighting, high contrast, editorial photography"
+    },
+    "sunset": {
+      "cn": "室内夕阳金光 · 窗边逆光",
+      "tags": "indoors by window, golden hour sunset, warm sunlight, backlit hair glow, lens flare, floating dust motes"
+    },
+    "fogmirror": {
+      "cn": "起雾镜面 · 暖湿反射",
+      "tags": "steamy glass mirror, soft warm reflection, gentle mist, atmospheric bokeh"
+    },
+    "neonwindow": {
+      "cn": "雨夜霓虹窗边 · 赛博暗房",
+      "tags": "night indoors, rainy window, cyan and magenta neon reflections, cinematic darkroom mood"
+    },
+    "cafe": {
+      "cn": "午后咖啡馆 · 暖光窗边",
+      "tags": "cozy cafe interior, warm ambient lighting, wooden table by window, coffee cup, soft depth of field"
+    },
+    "rainynight": {
+      "cn": "安静雨夜窗边 · 电影感",
+      "tags": "rainy night, raindrops on window glass, cool blue outside and warm indoor lamp light, quiet cinematic mood"
+    },
+    "campus": {
+      "cn": "夕阳校园天台 · 清爽青春",
+      "tags": "school rooftop at sunset, golden sky, chain-link fence, warm breeze, backlit hair, anime film aesthetic"
+    },
+    "studio": {
+      "cn": "纯色摄影棚 · 干净定妆",
+      "tags": "simple clean studio backdrop, softbox lighting, crisp focus, professional portrait photography"
+    },
+    "forest": {
+      "cn": "森林斑驳阳光 · 自然系",
+      "tags": "sunlit forest clearing, dappled sunlight through leaves, fresh greenery, gentle bokeh"
+    }
+  },
+  "chars": {
+    "base_model": {
+      "cn": "纯底模角色（无需 LoRA）",
+      "lora": "",
+      "str": 0.0,
+      "trig": "",
+      "look": "silver hair, long flowing hair, amber eyes, delicate hair ornament, stylish casual outfit",
+      "body": "standard"
+    },
+    "example_mage": {
+      "cn": "示例角色 · 星辰法师（可改 LoRA）",
+      "lora": "",
+      "str": 0.85,
+      "trig": "",
+      "look": "blue hair, starry eyes, witch hat, navy cape with gold trim, holding glowing lantern",
+      "body": "standard"
+    },
+    "example_knight": {
+      "cn": "示例角色 · 晨曦骑士（可改 LoRA）",
+      "lora": "",
+      "str": 0.85,
+      "trig": "",
+      "look": "blonde hair, high ponytail, emerald eyes, white tunic with light silver pauldrons, red scarf",
+      "body": "mature"
+    }
+  },
+  "themes": {
+    "portrait": {
+      "cn": "半身肖像 · 日常特写",
+      "desc": "经典半身肖像，自然柔和光影，适合检验底模与角色还原度",
+      "sfw": true,
+      "poses": [
+        "upper body, looking at viewer, gentle head tilt, natural posture",
+        "portrait, close-up, looking at viewer, hand near cheek",
+        "cowboy shot, relaxed standing pose, looking at viewer"
+      ],
+      "faces": [
+        "gentle smile, bright expressive eyes",
+        "calm serene gaze, slight blush",
+        "playful confident smirk, sparkling eyes"
+      ],
+      "scenes": ["studio", "sunset", "cafe"],
+      "pos": "cinematic portrait, crisp details, natural skin texture, shallow depth of field",
+      "neg": "nsfw, nude"
+    },
+    "casual": {
+      "cn": "全身日常 · 轻松抓拍",
+      "desc": "全身或七分身日常穿搭与动态抓拍",
+      "sfw": true,
+      "poses": [
+        "full body, walking casually, looking back over shoulder, natural motion",
+        "cowboy shot, leaning against railing, relaxed stance, breeze in hair",
+        "full body, standing lightly, hands behind back, cheerful vibe"
+      ],
+      "faces": [
+        "bright cheerful smile, lively eyes",
+        "soft warm smile, looking at viewer"
+      ],
+      "scenes": ["campus", "forest", "sunset"],
+      "pos": "everyday casual fashion, dynamic natural lighting, clean composition",
+      "neg": "nsfw, nude"
+    },
+    "cozy_cafe": {
+      "cn": "午后咖啡馆 · 暖光治愈",
+      "desc": "坐在暖光咖啡馆窗边，捧杯与甜点的治愈系日常",
+      "sfw": true,
+      "poses": [
+        "sitting at wooden cafe table, holding warm latte mug with both hands, upper body",
+        "resting chin on hand by cafe window, dessert plate on table, cowboy shot"
+      ],
+      "faces": [
+        "gentle warm smile, relaxed eyes, soft blush",
+        "content peaceful expression, looking at viewer"
+      ],
+      "scenes": ["cafe", "sunset"],
+      "pos": "cozy knit cardigan, warm coffee shop light, creamy bokeh, slice of life aesthetic",
+      "neg": "nsfw, nude"
+    },
+    "rainy_window": {
+      "cn": "雨夜窗边 · 冷暖电影感",
+      "desc": "玻璃水珠与冷暖光交织的静谧雨夜氛围",
+      "sfw": true,
+      "poses": [
+        "sitting by rainy window, looking softly toward viewer, fingers touching glass, upper body",
+        "standing near misty window at night, hugging a warm mug, side profile turning to camera"
+      ],
+      "faces": [
+        "melancholic gentle gaze, calm eyes, subtle reflection in pupils",
+        "quiet thoughtful expression, soft lips"
+      ],
+      "scenes": ["rainynight", "neonwindow"],
+      "pos": "atmospheric rain reflections, cold exterior blue contrasting warm interior amber light, film grain",
+      "neg": "nsfw, nude"
+    },
+    "festival_night": {
+      "cn": "夏夜祭典 · 灯笼与烟花",
+      "desc": "夏日祭典夜色下的暖灯、烟花与浪漫氛围",
+      "sfw": true,
+      "poses": [
+        "standing under glowing festival lanterns, holding a folding paper fan, turning to viewer, cowboy shot",
+        "holding candied apple at summer festival, fireworks blooming in night sky behind, upper body"
+      ],
+      "faces": [
+        "sparkling excited eyes, radiant smile, warm lantern glow on cheeks",
+        "gentle shy smile, looking back at viewer"
+      ],
+      "scenes": ["neonwindow"],
+      "pos": "traditional patterned yukata, warm paper lanterns, vibrant night sky fireworks, dreamy bokeh",
+      "neg": "nsfw, nude"
+    },
+    "golden_campus": {
+      "cn": "夕阳校园天台 · 逆光青春",
+      "desc": "放学后的天台逆光，发丝发光的清爽动画电影感",
+      "sfw": true,
+      "poses": [
+        "standing by rooftop fence, wind blowing hair and ribbon, looking back at viewer, cowboy shot",
+        "leaning elbows on rooftop railing, golden sunset behind, upper body"
+      ],
+      "faces": [
+        "bright nostalgic smile, squinting slightly in sunset glow",
+        "fresh lively grin, sparkling eyes"
+      ],
+      "scenes": ["campus", "sunset"],
+      "pos": "golden hour rim lighting, glowing hair edges, clear anime movie clouds, nostalgic youth vibe",
+      "neg": "nsfw, nude"
+    },
+    "sleepy_morning": {
+      "cn": "慵懒清晨 · 纱帘晨光",
+      "desc": "柔和清晨阳光透过白纱帘的软萌居家日常",
+      "sfw": true,
+      "poses": [
+        "sitting lazily by sunny bedroom window, stretching arms slightly, messy morning hair, upper body",
+        "wrapping soft knit blanket over shoulders, holding warm tea cup, looking softly at viewer"
+      ],
+      "faces": [
+        "sleepy half-lidded eyes, soft gentle yawn, warm blush",
+        "drowsy peaceful smile, cozy morning expression"
+      ],
+      "scenes": ["sunset", "blinds"],
+      "pos": "soft morning sunlight through sheer curtains, cozy oversized sweater, pastel warm tones, dreamy glow",
+      "neg": "nsfw, nude"
+    },
+    "studio_editorial": {
+      "cn": "暗房棚拍 · 时尚杂志感",
+      "desc": "暗场顶光与高质感轮廓光，凸显人物质感与构图张力",
+      "sfw": true,
+      "poses": [
+        "confident editorial pose, slight three-quarter turn, dramatic spotlight from above, cowboy shot",
+        "high-fashion portrait, sharp eye contact, graceful hand pose near collar, upper body"
+      ],
+      "faces": [
+        "cool composed gaze, subtle confident smirk",
+        "intense captivating eyes, refined expression"
+      ],
+      "scenes": ["spotlight", "blinds", "studio"],
+      "pos": "editorial fashion photography, sculpted rim light, crisp fabric textures, clean minimal background",
+      "neg": "nsfw, nude"
+    }
+  }
+}

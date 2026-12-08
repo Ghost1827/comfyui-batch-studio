@@ -3,6 +3,9 @@
 
   const PRESET_KEY = 'comfy_studio_presets_v1';
   const BODY_LABELS = {
+    standard: '标准',
+    petite: '娇小',
+    mature: '成年',
     teen: '少女',
     adult: '成年',
     sfw: '中性',

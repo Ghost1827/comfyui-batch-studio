@@ -25,8 +25,8 @@
 
       <div class="topbar-actions">
         <div class="segmented" id="rootSeg" role="tablist" aria-label="切换图库目录">
-          <button type="button" class="seg-item active" data-root="out">最新出图 (out)</button>
-          <button type="button" class="seg-item" data-root="archive">历史归档 (archive)</button>
+          <button type="button" class="seg-item active" data-root="out">最新出图 (Output)</button>
+          <button type="button" class="seg-item" data-root="archive">历史归档 (Archive)</button>
         </div>
 
         <div class="topbar-tools">
@@ -63,6 +63,7 @@
             <input type="checkbox" id="chkFavOnly" />
             <span>仅看收藏 ★</span>
           </label>
+          <button type="button" class="nav-btn mark-jump-btn" id="btnJumpMark" title="一键定位到上次标记看到的位置（点卡片 🔖 或大图里按 M 即可设置）">🔖 回到标记</button>
           <button type="button" class="text-btn" id="btnResetFilters">重置筛选</button>
         </div>
         <div class="gf-stats" id="gfStats">正在扫描图库...</div>
@@ -97,6 +98,7 @@
 
         <div class="g-lb-actions">
           <button type="button" class="btn-secondary compact-btn" id="btnLbFav">☆ 收藏</button>
+          <button type="button" class="btn-secondary compact-btn" id="btnLbMark" title="标记上次看到这里（快捷键 M）">🔖 标记位置</button>
           <a class="btn-secondary compact-btn" id="btnLbDownload" download>保存原图</a>
           <button type="button" class="btn-danger compact-btn" id="btnLbTrash">删进回收站</button>
         </div>
