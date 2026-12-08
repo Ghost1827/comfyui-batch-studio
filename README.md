@@ -2,11 +2,16 @@
 
 A lightweight, modular **local + Google Colab hybrid batch image-generation toolkit** for ComfyUI (SDXL / Illustrious), designed for Windows PowerShell + Python workflows.
 
-> 一套轻量级、模块化的 **本地 + Google Colab 云端混合 ComfyUI 批量出图工具集**（面向 SDXL / Illustrious），包含多 LoRA 工作流模板、Colab SSH 稳定跑图与切片脚本、Colab CLI 多账号切换器、以及零依赖本地图库服务。
+> 一套轻量级、模块化的 **本地 + Google Colab 云端混合 ComfyUI 批量出图工具集**（面向 SDXL / Illustrious），包含多 LoRA 工作流模板、Colab SSH 稳定跑图与切片脚本、Colab CLI 多账号切换器、**零依赖 Web 出图控制台与远程图库（`ui/`）**，以及轻量本机图库服务。
 
 ---
 
 ## Key Features / 核心特性
+
+- **Zero-Dependency Web Console & Remote Gallery (`ui/` + `start_console.bat`)**
+  - Pure Python stdlib HTTP/SSE backend (`ui/server.py`, port `8192`) + responsive PWA frontend for desktop & mobile browsers.
+  - Supports multi-character/theme selection, dual-mode stop (by image count or duration/clock time), cross-device favorites, live SSE preview + darkroom lightbox (PNG prompt/LoRA/CFG metadata inspection), and same-port remote gallery (`/gallery`) with optional Pillow WebP thumbnails.
+  - **LAN / Private Tunnel Only**: Built-in IP whitelist (`UI_ALLOW_PREFIXES`). Designed for localhost, LAN, or private mesh VPN / tunneling (**EasyTier**, **Tailscale**, **ZeroTier**, **Cloudflare Tunnel**, **frp**) — **never expose port `8192` directly to the public internet**. See [`ui/README.md`](./ui/README.md) for setup and security details.
 
 - **Multi-LoRA ComfyUI API Workflows (`workflows/`)**
   - Ready-to-use JSON API templates for `0 / 1 / 2 / 3` LoRA stacking, both fast pass (`832x1216`) and 2-stage Hires Fix (`1248x1824`, `dpmpp_2m / karras`, `CFG 5.0`, `denoise 0.40–0.45`).
@@ -33,6 +38,16 @@ A lightweight, modular **local + Google Colab hybrid batch image-generation tool
 comfyui-batch-studio/
 ├── colab_account.py          # Colab CLI multi-account switcher (Windows Credential Manager)
 ├── comfy-status.ps1          # Local ComfyUI health & readiness checker
+├── start_console.bat         # One-click Web Console launcher (starts backend + opens browser)
+├── ui/
+│   ├── README.md             # Web Console setup, LAN/tunnel security & troubleshooting guide
+│   ├── server.py             # Zero-dependency Python HTTP/SSE backend (port 8192 + IP whitelist)
+│   ├── ui-ctl.ps1            # Background service manager (start/stop/restart/status/logs)
+│   ├── export_meta.ps1       # Dynamic character/theme metadata exporter
+│   ├── run_gen.ps1           # UTF-8 safe JSON-to-PowerShell bridge
+│   ├── index.html            # Darkroom Web Console UI
+│   ├── gallery.html          # Same-port Remote Gallery UI (/gallery)
+│   └── static/               # Frontend JS/CSS + PWA manifest & icons
 ├── cloud/
 │   ├── cloud_ssh_run.ps1     # Resilient Colab SSH + nohup runner (run/status/wait/pack/clean)
 │   ├── colab_via_proxy.py    # Proxy-aware wrapper for colab-cli
@@ -97,7 +112,19 @@ python colab_account.py whoami
 .\cloud\cloud_ssh_run.ps1 -Session my_session -Action clean -ArchiveName "part01.tar"
 ```
 
-### 4. Customize Workflows
+### 4. Launch the Web Console & Remote Gallery (`ui/`)
+```powershell
+# Start silently in the background (or double-click start_console.bat)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\ui\ui-ctl.ps1 start
+
+# Optional: restrict remote access strictly to your private VPN subnet (e.g., Tailscale / EasyTier)
+$env:UI_ALLOW_PREFIXES = "100.64."
+powershell -NoProfile -ExecutionPolicy Bypass -File .\ui\ui-ctl.ps1 restart
+```
+- Local access: `http://127.0.0.1:8192/` (Console) and `http://127.0.0.1:8192/gallery` (Remote Gallery).
+- **Remote mobile/tablet access**: Requires being on the same **LAN** or using a **private mesh VPN / tunnel** (EasyTier, Tailscale, ZeroTier, Cloudflare Tunnel, frp). Do **not** expose port `8192` directly to the public internet. Full instructions in [`ui/README.md`](./ui/README.md).
+
+### 5. Customize Workflows
 Replace `"your_sdxl_checkpoint.safetensors"` in `workflows/*.json` with your local SDXL / Illustrious checkpoint filename.
 
 ---
@@ -106,6 +133,7 @@ Replace `"your_sdxl_checkpoint.safetensors"` in `workflows/*.json` with your loc
 
 - Never commit OAuth tokens (`~/.config/colab-cli/accounts/`), `.hf_token`, model weights (`*.safetensors`), or generated images to Git.
 - `colab_account.py` automatically restricts saved credential JSON permissions to the current OS user (`icacls` on Windows / `0600` on Unix).
+- `ui/server.py` has no built-in password login and relies on its IP whitelist (`UI_ALLOW_PREFIXES`); use it only on trusted LANs or private encrypted tunnels (EasyTier / Tailscale / ZeroTier / Cloudflare Tunnel / frp).
 
 ## License
 

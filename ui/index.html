@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0b0c0e" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>ComfyUI Studio 出图控制台</title>
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="icon" type="image/png" href="/static/icon-192.png" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar" id="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-title">ComfyUI Studio</span>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <span class="brand-sub">出图控制台</span>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="comfy-status" id="comfyStatusBox" title="ComfyUI 服务状态">
+          <span class="status-dot" id="comfyDot"></span>
+          <span class="status-label" id="comfyLabel">检测服务中</span>
+          <span class="status-meta" id="comfyMeta"></span>
+          <button type="button" class="text-btn" id="btnComfyAction" hidden>拉起服务</button>
+          <button type="button" class="text-btn danger-text" id="btnComfyStop" hidden>停止</button>
+        </div>
+
+        <div class="topbar-tools">
+          <div class="popover-wrap">
+            <button type="button" class="nav-btn" id="btnRemote" aria-expanded="false">远程地址</button>
+            <div class="popover" id="remotePopover" hidden>
+              <div class="popover-title">局域网与私网隧道访问地址</div>
+              <div class="popover-list" id="remoteUrlList"></div>
+            </div>
+          </div>
+          <button type="button" class="nav-btn" id="btnRefreshMeta" title="重新读取 chars.ps1 与 themes.ps1">刷新词表</button>
+          <button type="button" class="nav-btn fav-nav-btn" id="btnToggleFavView" aria-pressed="false" title="查看我的收藏角色与主题">★ 收藏 <span class="fav-nav-badge" id="favNavCount" hidden>0</span></button>
+          <button type="button" class="nav-btn accent-link" id="btnOpenGallery">打开图库</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="workbench">
+    <!-- Left column: parameter configuration -->
+    <div class="config-col">
+      <!-- 独立视图：我的收藏（角色 + 主题） -->
+      <section class="panel fav-view-panel" id="favViewSection" hidden>
+        <div class="panel-head">
+          <div class="panel-title-group">
+            <h2>★ 我的收藏</h2>
+            <span class="panel-count" id="favViewSummary">收藏的角色与主题已跨设备同步</span>
+          </div>
+          <div class="panel-head-actions">
+            <button type="button" class="nav-btn" id="btnBackAllConfig">← 返回全部列表</button>
+          </div>
+        </div>
+
+        <div class="fav-section-block">
+          <div class="fav-subhead">
+            <div class="panel-title-group">
+              <h3>收藏的角色</h3>
+              <span class="panel-count" id="favCharCount">0 个</span>
+            </div>
+            <div class="panel-head-actions">
+              <button type="button" class="text-btn" id="btnSelectAllFavChars">全选收藏角色</button>
+              <button type="button" class="text-btn" id="btnClearFavCharsSel">清空已选</button>
+            </div>
+          </div>
+          <div class="selected-tray" id="favSelectedCharTray"></div>
+          <div class="picker-grid char-grid" id="favCharGrid" role="listbox" aria-multiselectable="true"></div>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="fav-section-block">
+          <div class="fav-subhead">
+            <div class="panel-title-group">
+              <h3>收藏的主题</h3>
+              <span class="panel-count" id="favThemeCount">0 个</span>
+            </div>
+            <div class="panel-head-actions">
+              <button type="button" class="text-btn" id="btnSelectAllFavThemes">全选收藏主题</button>
+              <button type="button" class="text-btn" id="btnClearFavThemesSel">清空已选</button>
+            </div>
+          </div>
+          <div class="selected-tray" id="favSelectedThemeTray"></div>
+          <div class="picker-grid theme-grid" id="favThemeGrid" role="listbox" aria-multiselectable="true"></div>
+        </div>
+      </section>
+
+      <!-- 角色选择 -->
+      <section class="panel" id="secChars">
+        <div class="panel-head">
+          <div class="panel-title-group">
+            <h2>角色选择</h2>
+            <span class="panel-count" id="charSelectedSummary">未选角色</span>
+          </div>
+          <div class="panel-head-actions">
+            <button type="button" class="text-btn" id="btnQuickDefault">选首个角色</button>
+            <button type="button" class="text-btn" id="btnClearChars">清空</button>
+          </div>
+        </div>
+
+        <div class="selected-tray" id="selectedCharTray"></div>
+
+        <div class="filter-bar">
+          <input type="search" class="search-input" id="charSearch" placeholder="搜角色中文名、键名、触发词或 LoRA..." autocomplete="off" />
+          <div class="segmented" id="charBodyFilter" role="tablist" aria-label="按体态筛选角色">
+            <button type="button" class="seg-item active" data-body="all">全部</button>
+            <button type="button" class="seg-item" data-body="fav">★ 收藏</button>
+            <button type="button" class="seg-item" data-body="teen">少女</button>
+            <button type="button" class="seg-item" data-body="adult">成年</button>
+          </div>
+          <label class="inline-check" title="显示 chars_auto.ps1 自动导入的 hf_* 角色">
+            <input type="checkbox" id="chkShowAutoChars" />
+            <span>含 hf_*</span>
+          </label>
+        </div>
+
+        <div class="picker-grid char-grid" id="charGrid" role="listbox" aria-multiselectable="true"></div>
+      </section>
+
+      <!-- 主题配置 -->
+      <section class="panel" id="secThemes">
+        <div class="panel-head">
+          <div class="panel-title-group">
+            <h2>主题配置</h2>
+            <span class="panel-count" id="themeSelectedSummary">默认 mixed</span>
+          </div>
+          <div class="segmented" id="themeModeSeg" role="tablist" aria-label="主题选择模式">
+            <button type="button" class="seg-item active" data-mode="pick">自选主题</button>
+            <button type="button" class="seg-item" data-mode="roulette">智能轮盘</button>
+          </div>
+        </div>
+
+        <div class="roulette-note" id="themeRouletteNote" hidden>
+          智能轮盘模式已开启（<code>-Theme roulette</code>）。每张图会自动从全部正式非 SFW 主题中，按当前角色的体态档位和动作限制安全过滤后随机抽取，避免零件冲突。
+        </div>
+
+        <div id="themePickerBody">
+          <div class="selected-tray" id="selectedThemeTray"></div>
+
+          <div class="filter-bar">
+            <input type="search" class="search-input" id="themeSearch" placeholder="搜主题键名或中文玩法描述..." autocomplete="off" />
+            <div class="segmented" id="themeCatFilter" role="tablist" aria-label="主题分类">
+              <button type="button" class="seg-item active" data-cat="formal">正式推荐</button>
+              <button type="button" class="seg-item" data-cat="fav">★ 收藏</button>
+              <button type="button" class="seg-item" data-cat="sfw">SFW 治愈</button>
+              <button type="button" class="seg-item" data-cat="tent">顶衣 tent</button>
+              <button type="button" class="seg-item" data-cat="all">全部含测试</button>
+            </div>
+          </div>
+
+          <div class="picker-grid theme-grid" id="themeGrid" role="listbox" aria-multiselectable="true"></div>
+        </div>
+      </section>
+
+      <!-- 场景与光影 -->
+      <section class="panel" id="secScenes">
+        <div class="panel-head">
+          <div class="panel-title-group">
+            <h2>场景与光影</h2>
+            <span class="panel-count" id="sceneSelectedSummary">跟随主题自带</span>
+          </div>
+          <div class="segmented" id="sceneModeSeg" role="tablist" aria-label="场景覆写模式">
+            <button type="button" class="seg-item active" data-mode="default">主题自带</button>
+            <button type="button" class="seg-item" data-mode="pick">指定场景</button>
+            <button type="button" class="seg-item" data-mode="roulette">场景轮盘</button>
+          </div>
+        </div>
+
+        <div class="roulette-note" id="sceneRouletteNote" hidden>
+          场景轮盘模式已开启（<code>-Scene roulette</code>）。每张图将从全表场景中随机抽选光影环境，并自动排除偏绿水泥墙 <code>concre</code>。
+        </div>
+
+        <div id="scenePickerBody" hidden>
+          <div class="scene-grid" id="sceneGrid"></div>
+        </div>
+      </section>
+
+      <!-- 出图档位与基础参数 -->
+      <section class="panel" id="secRunOpts">
+        <div class="panel-head">
+          <div class="panel-title-group">
+            <h2>出图档位与参数</h2>
+            <span class="panel-count" id="etaSummary">预计耗时约 2 分钟</span>
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div class="field field-span-2">
+            <div class="stop-mode-head">
+              <label>停止方式</label>
+              <div class="segmented" id="stopModeSeg" role="tablist" aria-label="停止方式">
+                <button type="button" class="seg-item active" data-stop-mode="count">按数量停止</button>
+                <button type="button" class="seg-item" data-stop-mode="time">按时间停止</button>
+              </div>
+            </div>
+
+            <div class="count-row" id="stopByCountBox">
+              <div class="segmented" id="countQuickSeg">
+                <button type="button" class="seg-item" data-count="1">1</button>
+                <button type="button" class="seg-item" data-count="4">4</button>
+                <button type="button" class="seg-item active" data-count="6">6</button>
+                <button type="button" class="seg-item" data-count="10">10</button>
+                <button type="button" class="seg-item" data-count="20">20</button>
+                <button type="button" class="seg-item" data-count="30">30</button>
+              </div>
+              <div class="inline-unit">
+                <input type="number" id="inputCount" class="num-input" min="1" max="2000" value="6" />
+                <span class="unit-label">张</span>
+              </div>
+            </div>
+
+            <div class="time-stop-box" id="stopByTimeBox" hidden>
+              <div class="time-stop-top">
+                <div class="segmented" id="timeKindSeg" role="tablist" aria-label="定时模式">
+                  <button type="button" class="seg-item active" data-time-kind="duration">运行多久后停</button>
+                  <button type="button" class="seg-item" data-time-kind="clock">到几点自动停</button>
+                </div>
+              </div>
+
+              <div class="count-row" id="timeDurationRow">
+                <div class="segmented" id="durationQuickSeg">
+                  <button type="button" class="seg-item" data-min="15">15分</button>
+                  <button type="button" class="seg-item active" data-min="30">30分</button>
+                  <button type="button" class="seg-item" data-min="60">1小时</button>
+                  <button type="button" class="seg-item" data-min="120">2小时</button>
+                  <button type="button" class="seg-item" data-min="240">4小时</button>
+                </div>
+                <div class="inline-unit">
+                  <input type="number" id="inputDurationMin" class="num-input" min="1" max="1439" value="30" />
+                  <span class="unit-label">分钟</span>
+                </div>
+              </div>
+
+              <div class="count-row" id="timeClockRow" hidden>
+                <input type="time" id="inputStopClock" class="time-input" value="23:30" />
+                <div class="segmented" id="clockQuickSeg">
+                  <button type="button" class="seg-item active" data-clock="23:30">23:30</button>
+                  <button type="button" class="seg-item" data-clock="02:00">02:00</button>
+                  <button type="button" class="seg-item" data-clock="07:30">07:30</button>
+                  <button type="button" class="seg-item" data-clock="08:55">08:55</button>
+                </div>
+              </div>
+
+              <div class="field-hint" id="stopTimeHint"></div>
+            </div>
+          </div>
+
+          <div class="field field-span-2">
+            <label>画质档位</label>
+            <div class="segmented full-seg" id="qualitySeg">
+              <button type="button" class="seg-item active" data-skip="1">打样快速 832×1216 (~22s)</button>
+              <button type="button" class="seg-item" data-skip="0">精修定稿 1248×1824 (~55s)</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="selectBody">体态档位覆写</label>
+            <select id="selectBody" class="select-input">
+              <option value="">跟随角色默认体态</option>
+            </select>
+            <div class="field-hint" id="bodyHint"></div>
+          </div>
+
+          <div class="field">
+            <label>安全过滤开关</label>
+            <label class="switch-row">
+              <input type="checkbox" id="chkSfw" />
+              <span class="switch-track" aria-hidden="true"></span>
+              <span class="switch-text">启用 SFW 非性化模式（仅抽 SFW 主题并清空动作 LoRA）</span>
+            </label>
+          </div>
+
+          <div class="field field-span-2">
+            <label for="inputDrop">临时屏蔽词（-Drop，逗号分隔，不修改模块）</label>
+            <input type="text" id="inputDrop" class="text-input" placeholder="例如：blurry background, watermark, text" />
+            <div class="quick-tokens" id="dropQuickTokens">
+              <button type="button" class="token-btn" data-drop="blurry background">+ blurry background</button>
+              <button type="button" class="token-btn" data-drop="watermark">+ watermark</button>
+              <button type="button" class="token-btn" data-drop="signature">+ signature</button>
+              <button type="button" class="token-btn" data-drop="text">+ text</button>
+              <button type="button" class="token-btn" data-drop="monochrome">+ monochrome</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 高级参数与 ControlNet -->
+      <details class="panel collapsible" id="secAdvanced">
+        <summary class="panel-head summary-head">
+          <div class="panel-title-group">
+            <h2>高级采样微调与 ControlNet 参考图</h2>
+            <span class="panel-count" id="advSummary">默认 CFG 5.0 / Denoise 0.45</span>
+          </div>
+          <span class="chevron" aria-hidden="true"></span>
+        </summary>
+
+        <div class="adv-body">
+          <div class="form-grid">
+            <div class="field">
+              <div class="slider-label-row">
+                <label for="rangeCfg">CFG 引导强度</label>
+                <span class="slider-val" id="valCfg">默认 (5.0)</span>
+              </div>
+              <div class="slider-row">
+                <input type="checkbox" id="chkCustomCfg" title="覆盖默认 CFG" />
+                <input type="range" id="rangeCfg" min="3.5" max="7.0" step="0.1" value="5.0" disabled />
+              </div>
+              <div class="field-hint" id="cfgHint">SDXL / Illustrious 推荐 5.0 到 5.5，超过 6.0 易过烤</div>
+            </div>
+
+            <div class="field">
+              <div class="slider-label-row">
+                <label for="rangeDenoise">Hires 重绘幅度</label>
+                <span class="slider-val" id="valDenoise">默认 (0.45)</span>
+              </div>
+              <div class="slider-row">
+                <input type="checkbox" id="chkCustomDenoise" title="覆盖默认 HiresDenoise" />
+                <input type="range" id="rangeDenoise" min="0.25" max="0.65" step="0.01" value="0.45" disabled />
+              </div>
+              <div class="field-hint" id="denoiseHint">仅精修档生效，推荐 0.40 到 0.45</div>
+            </div>
+
+            <div class="field">
+              <div class="slider-label-row">
+                <label for="rangeLoraStr">动作 LoRA 权重覆写</label>
+                <span class="slider-val" id="valLoraStr">主题默认</span>
+              </div>
+              <div class="slider-row">
+                <input type="checkbox" id="chkCustomLoraStr" title="覆盖主题动作槽权重" />
+                <input type="range" id="rangeLoraStr" min="0.0" max="1.2" step="0.05" value="0.6" disabled />
+              </div>
+              <div class="field-hint">只影响第 2 槽动作 LoRA，不动角色权重</div>
+            </div>
+
+            <div class="field">
+              <label for="inputSeed">固定种子 Seed</label>
+              <input type="number" id="inputSeed" class="text-input" placeholder="-1 为随机" min="-1" max="2147483646" />
+              <div class="field-hint">留空或 -1 为每张随机种子；填正整数按序号递增复现</div>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="cn-section">
+            <div class="cn-head">
+              <h3>ControlNet 参考图</h3>
+              <button type="button" class="text-btn danger-text" id="btnClearRef" hidden>移除参考图</button>
+            </div>
+
+            <div class="cn-layout">
+              <div class="upload-zone" id="uploadZone">
+                <input type="file" id="refFileInput" accept="image/png,image/jpeg,image/webp" hidden />
+                <div class="upload-placeholder" id="uploadPlaceholder">
+                  <div class="upload-title">拖入参考草图或点击上传</div>
+                  <div class="upload-sub">支持 PNG / JPG / WebP，单图最大 25 MB</div>
+                </div>
+                <div class="upload-preview" id="uploadPreview" hidden>
+                  <img id="refPreviewImg" alt="ControlNet 参考图预览" />
+                  <div class="upload-preview-name" id="refPreviewName"></div>
+                </div>
+              </div>
+
+              <div class="cn-controls">
+                <div class="field">
+                  <label for="selectCnType">控制类型（Union 组名）</label>
+                  <select id="selectCnType" class="select-input">
+                    <option value="hed/pidi/scribble/ted">涂鸦 / 手绘线稿 (hed/pidi/scribble/ted)</option>
+                    <option value="depth">深度图 / 构图锁定 (depth)</option>
+                    <option value="openpose">人物骨架 (openpose)</option>
+                    <option value="canny/lineart/anime_lineart/mlsd">精细边缘 / 线稿 (canny/lineart)</option>
+                    <option value="auto">自动识别 (auto)</option>
+                    <option value="normal">法线贴图 (normal)</option>
+                    <option value="segment">语义分割 (segment)</option>
+                    <option value="tile">细节重绘 (tile)</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <div class="slider-label-row">
+                    <label for="rangeCnStr">控制强度 CnStrength</label>
+                    <span class="slider-val" id="valCnStr">0.70</span>
+                  </div>
+                  <input type="range" id="rangeCnStr" min="0.1" max="1.5" step="0.05" value="0.7" />
+                </div>
+
+                <div class="field">
+                  <div class="slider-label-row">
+                    <label for="rangeCnEnd">结束比例 CnEnd</label>
+                    <span class="slider-val" id="valCnEnd">1.00</span>
+                  </div>
+                  <input type="range" id="rangeCnEnd" min="0.1" max="1.0" step="0.05" value="1.0" />
+                </div>
+
+                <div class="field">
+                  <label>从已有参考图库快选</label>
+                  <div class="ref-thumbs" id="existingRefList"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <!-- Right column: sticky command bar, live logs, batch preview & dryrun inspector -->
+    <aside class="console-col">
+      <div class="console-sticky">
+        <section class="panel action-panel">
+          <div class="preset-bar">
+            <select id="selectPreset" class="select-input preset-select" aria-label="快捷配方">
+              <option value="">套用快捷配方...</option>
+            </select>
+            <button type="button" class="text-btn" id="btnSavePreset">保存当前</button>
+            <button type="button" class="text-btn danger-text" id="btnDeletePreset" hidden>删配方</button>
+          </div>
+
+          <div class="cmd-box">
+            <div class="cmd-head">
+              <span class="cmd-label">待执行命令预览</span>
+              <button type="button" class="text-btn" id="btnCopyCmd">复制</button>
+            </div>
+            <pre class="cmd-code" id="cmdPreview"></pre>
+          </div>
+
+          <div class="action-row">
+            <button type="button" class="btn-primary" id="btnStartGen">开始出图</button>
+            <button type="button" class="btn-danger" id="btnStopGen" hidden>中断当前任务</button>
+            <button type="button" class="btn-secondary" id="btnDryRun">DryRun 干跑</button>
+          </div>
+
+          <div class="progress-wrap" id="progressWrap" hidden>
+            <div class="progress-top">
+              <span id="progressText">准备中...</span>
+              <span id="progressStat" class="mono-num">0 / 0</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" id="progressFill"></div>
+            </div>
+            <div class="progress-sub" id="progressSub"></div>
+          </div>
+        </section>
+
+        <section class="panel output-panel">
+          <div class="output-tabs">
+            <div class="segmented" id="outputTabSeg" role="tablist">
+              <button type="button" class="seg-item active" data-tab="logs">实时日志</button>
+              <button type="button" class="seg-item" data-tab="images">出图预览 <span id="tabImgCount">0</span></button>
+              <button type="button" class="seg-item" data-tab="dryrun">干跑配方 <span id="tabDryCount">0</span></button>
+            </div>
+            <button type="button" class="text-btn" id="btnClearLogs">清屏</button>
+          </div>
+
+          <!-- Tab: Logs -->
+          <div class="tab-pane active" id="paneLogs">
+            <div class="log-terminal" id="logTerminal">
+              <div class="log-empty">选择角色和主题后，点击「DryRun 干跑」核对提示词，或直接点击「开始出图」。</div>
+            </div>
+          </div>
+
+          <!-- Tab: Live Images / Recent Batches -->
+          <div class="tab-pane" id="paneImages" hidden>
+            <div class="batch-bar">
+              <select id="selectBatch" class="select-input batch-select" aria-label="切换查看批次">
+                <option value="">当前运行批次</option>
+              </select>
+              <button type="button" class="text-btn" id="btnRefreshBatches">刷新</button>
+            </div>
+            <div class="image-grid" id="imageGrid">
+              <div class="log-empty">暂无图片，运行出图或在上方选择已有批次即可实时预览。</div>
+            </div>
+          </div>
+
+          <!-- Tab: DryRun Jobs Inspector -->
+          <div class="tab-pane" id="paneDryrun" hidden>
+            <div class="dry-list" id="dryList">
+              <div class="log-empty">运行一次「DryRun 干跑」或正式出图后，这里会展示每张图的完整 Prompt、负向词与 LoRA 槽位。</div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Mobile sticky bottom action bar -->
+  <div class="mobile-dock" id="mobileDock">
+    <div class="mobile-dock-info" id="mobileDockInfo">未选角色</div>
+    <div class="mobile-dock-btns">
+      <button type="button" class="btn-secondary compact-btn" id="btnMobileDry">干跑</button>
+      <button type="button" class="btn-primary compact-btn" id="btnMobileStart">开始出图</button>
+      <button type="button" class="btn-danger compact-btn" id="btnMobileStop" hidden>中断</button>
+    </div>
+  </div>
+
+  <!-- Darkroom Lightbox Modal -->
+  <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="图片详情与元数据">
+    <div class="lightbox-backdrop" id="lightboxBackdrop"></div>
+    <div class="lightbox-dialog">
+      <div class="lightbox-img-wrap" id="lightboxStage">
+        <button type="button" class="lb-nav lb-prev" id="btnConLbPrev" aria-label="上一张">&#8249;</button>
+        <img id="lightboxImg" alt="大图预览" />
+        <button type="button" class="lb-nav lb-next" id="btnConLbNext" aria-label="下一张">&#8250;</button>
+        <div class="lb-counter" id="conLbCounter"></div>
+      </div>
+      <div class="lightbox-meta">
+        <div class="lightbox-head">
+          <div class="lightbox-filename" id="lightboxFilename"></div>
+          <button type="button" class="text-btn" id="btnCloseLightbox">关闭</button>
+        </div>
+        <div class="lb-actions">
+          <button type="button" class="btn-secondary compact-btn" id="btnConLbFav">☆ 收藏</button>
+          <a class="btn-secondary compact-btn" id="btnConLbDownload" download>保存原图</a>
+          <button type="button" class="btn-danger compact-btn" id="btnConLbTrash">删进回收站</button>
+        </div>
+        <div class="lightbox-body" id="lightboxMetaBody">正在读取 PNG 内嵌配方...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast container -->
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

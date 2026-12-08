@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0b0c0e" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>ComfyUI Studio 远程图库</title>
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="icon" type="image/png" href="/static/icon-192.png" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png" />
+  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/gallery.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-title">ComfyUI Studio</span>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <span class="brand-sub">远程图库</span>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="segmented" id="rootSeg" role="tablist" aria-label="切换图库目录">
+          <button type="button" class="seg-item active" data-root="out">最新出图 (out)</button>
+          <button type="button" class="seg-item" data-root="archive">历史归档 (archive)</button>
+        </div>
+
+        <div class="topbar-tools">
+          <button type="button" class="nav-btn" id="btnRefreshGallery">刷新索引</button>
+          <a class="nav-btn accent-link" href="/">出图控制台</a>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="gallery-wrap">
+    <section class="panel gallery-filters">
+      <div class="gf-row">
+        <input type="search" id="gfSearch" class="search-input" placeholder="搜文件名、批次、角色中文名或主题..." autocomplete="off" />
+        <select id="gfFolder" class="select-input gf-folder" aria-label="按批次或目录筛选">
+          <option value="">全部批次 / 目录</option>
+        </select>
+        <select id="gfChar" class="select-input gf-sm" aria-label="按角色筛选">
+          <option value="">全部角色</option>
+        </select>
+        <select id="gfTheme" class="select-input gf-sm" aria-label="按主题筛选">
+          <option value="">全部主题</option>
+        </select>
+        <select id="gfSort" class="select-input gf-xs" aria-label="排序方式">
+          <option value="newest">最新优先</option>
+          <option value="oldest">最旧优先</option>
+          <option value="name">按文件名</option>
+        </select>
+      </div>
+
+      <div class="gf-meta-row">
+        <div class="gf-left-tools">
+          <label class="inline-check fav-filter-check">
+            <input type="checkbox" id="chkFavOnly" />
+            <span>仅看收藏 ★</span>
+          </label>
+          <button type="button" class="text-btn" id="btnResetFilters">重置筛选</button>
+        </div>
+        <div class="gf-stats" id="gfStats">正在扫描图库...</div>
+      </div>
+    </section>
+
+    <section class="gallery-grid" id="galleryGrid" aria-live="polite"></section>
+
+    <nav class="pager" id="pager" hidden aria-label="分页导航">
+      <button type="button" class="btn-secondary compact-btn" id="btnPrevPage">上一页</button>
+      <span class="pager-info" id="pagerInfo">第 1 / 1 页</span>
+      <button type="button" class="btn-secondary compact-btn" id="btnNextPage">下一页</button>
+    </nav>
+  </main>
+
+  <!-- Full-Screen Darkroom Lightbox -->
+  <div class="lightbox" id="gLightbox" hidden role="dialog" aria-modal="true" aria-label="大图预览与操作">
+    <div class="lightbox-backdrop" id="gLbBackdrop"></div>
+    <div class="lightbox-dialog g-lb-dialog">
+      <div class="lightbox-img-wrap g-lb-stage" id="gLbStage">
+        <button type="button" class="lb-nav lb-prev" id="btnLbPrev" aria-label="上一张">&#8249;</button>
+        <img id="gLbImg" alt="原图预览" />
+        <button type="button" class="lb-nav lb-next" id="btnLbNext" aria-label="下一张">&#8250;</button>
+        <div class="lb-counter" id="gLbCounter"></div>
+      </div>
+
+      <div class="lightbox-meta g-lb-side">
+        <div class="lightbox-head">
+          <div class="lightbox-filename" id="gLbTitle"></div>
+          <button type="button" class="text-btn" id="btnLbClose">关闭</button>
+        </div>
+
+        <div class="g-lb-actions">
+          <button type="button" class="btn-secondary compact-btn" id="btnLbFav">☆ 收藏</button>
+          <a class="btn-secondary compact-btn" id="btnLbDownload" download>保存原图</a>
+          <button type="button" class="btn-danger compact-btn" id="btnLbTrash">删进回收站</button>
+        </div>
+
+        <div class="g-lb-folder" id="gLbFolder"></div>
+        <div class="lightbox-body" id="gLbMeta">正在读取 PNG 内嵌配方...</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <script src="/static/gallery.js"></script>
+</body>
+</html>

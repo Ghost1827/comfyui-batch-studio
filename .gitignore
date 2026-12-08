@@ -27,5 +27,12 @@ _colab_accounts/
 *.bak
 __pycache__/
 _work/
+ui/_uploads/
+ui/_thumb_cache/
+ui/_tmp/
 .DS_Store
 Thumbs.db
+
+# Explicit tiny PWA app icons only
+!ui/static/icon-192.png
+!ui/static/icon-512.png
