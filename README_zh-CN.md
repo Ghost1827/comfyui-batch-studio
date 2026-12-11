@@ -86,7 +86,8 @@ comfyui-batch-studio/
 ├── gallery/                  # 独立 PowerShell 本机图库后端
 ├── examples/                 # PowerShell 预设结构示例
 ├── colab_account.py          # Colab CLI 多账号切换器
-└── comfy-status.ps1          # 本机 ComfyUI 状态检测脚本
+├── comfy-status.ps1          # 本机 ComfyUI 状态检测脚本
+└── THIRD_PARTY_LICENSES.md   # 打包依赖第三方许可证声明（pystray / Pillow）
 ```
 
 ---
@@ -111,7 +112,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build\build_release.ps1
 - 严禁将 OAuth 凭据（`~/.config/colab-cli/accounts/`）、`.hf_token`、模型权重（`*.safetensors`）或生成图片提交到 Git。
 - `colab_account.py` 会自动把保存的凭据 JSON 权限限制为仅当前系统用户可读（Windows `icacls` / Unix `0600`）。
 - `ui/server.py` 依赖来源 IP 白名单（`allow_ip_prefixes`）控制访问，不内置公网登录鉴权；请仅在本机、可信局域网或加密私有隧道（EasyTier / Tailscale / ZeroTier / Cloudflare Tunnel / frp）中使用。
+- **本机管理权限隔离与安全护栏**：修改宿主机敏感配置（`comfy_start_cmd`、`output_dir`、`archive_dir`、`allow_ip_prefixes`）以及拉起 ComfyUI 进程仅限本机回环（`127.0.0.1` / `::1`）调用；所有 `POST` 写接口强制校验浏览器同源 `Origin` / `Host`；非 Windows 源码运行模式下，图库「移入回收站」需安装 `send2trash`（未安装时拒绝删除并返回 `501`，不会静默永久删除文件）。
 
 ## 开源协议
 
-[MIT](./LICENSE)
+[MIT](./LICENSE) · 桌面打包第三方依赖许可详见 [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)

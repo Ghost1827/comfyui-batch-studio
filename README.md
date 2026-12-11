@@ -86,7 +86,8 @@ comfyui-batch-studio/
 ├── gallery/                  # Standalone PowerShell local gallery server
 ├── examples/                 # Example PowerShell preset schemas
 ├── colab_account.py          # Colab CLI multi-account switcher
-└── comfy-status.ps1          # Local ComfyUI health & readiness checker
+├── comfy-status.ps1          # Local ComfyUI health & readiness checker
+└── THIRD_PARTY_LICENSES.md   # Third-party license notices for bundled dependencies
 ```
 
 ---
@@ -111,7 +112,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build\build_release.ps1
 - Never commit OAuth tokens (`~/.config/colab-cli/accounts/`), `.hf_token`, model weights (`*.safetensors`), or generated images to Git.
 - `colab_account.py` restricts saved credential JSON permissions to the current OS user (`icacls` on Windows / `0600` on Unix).
 - `ui/server.py` relies on its IP whitelist (`allow_ip_prefixes`) rather than public authentication; use it only on localhost, trusted LANs, or encrypted private tunnels (EasyTier / Tailscale / ZeroTier / Cloudflare Tunnel / frp).
+- **Localhost Admin Isolation & Safety Guardrails**: Modifying sensitive host settings (`comfy_start_cmd`, `output_dir`, `archive_dir`, `allow_ip_prefixes`) and launching ComfyUI (`POST /api/comfy/start`) are restricted to loopback (`127.0.0.1` / `::1`) clients; mutating `POST` routes enforce same-origin `Origin` / `Host` validation; on non-Windows source deployments, Recycle Bin deletion requires `send2trash` (returns `501` instead of silently unlinking files when unavailable).
 
 ## License
 
-[MIT](./LICENSE)
+[MIT](./LICENSE) · See [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) for bundled third-party notices.
