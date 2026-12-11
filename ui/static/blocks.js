@@ -793,6 +793,7 @@
         ['light:highkey', '明亮高调'],
         ['light:lowkey', '暗场低调'],
         ['scope:closeup', '特写'],
+        ['scope:upper', '半身/牛仔'],
         ['scope:fullbody', '需全身'],
         ['posture:stand', '站姿'],
         ['posture:sit', '坐姿'],

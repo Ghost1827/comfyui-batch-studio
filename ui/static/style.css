@@ -2680,3 +2680,54 @@ input[type='range'] {
   padding: 2px 6px;
   font-size: 0.82rem;
 }
+
+/* ---------- Privacy / Boss-Key Mode ---------- */
+.privacy-nav-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-hover);
+}
+
+html.privacy-mode .img-card,
+html.privacy-mode .g-card-thumb,
+html.privacy-mode .ref-item,
+html.privacy-mode .cn-preview,
+html.privacy-mode .lightbox-img-wrap {
+  position: relative;
+  overflow: hidden;
+}
+
+html.privacy-mode .img-card img,
+html.privacy-mode .g-card-thumb img,
+html.privacy-mode .g-card img,
+html.privacy-mode .ref-item img,
+html.privacy-mode .cn-preview img,
+html.privacy-mode #lightboxImg,
+html.privacy-mode #gLbImg {
+  filter: blur(42px) brightness(0.14) saturate(0.15) !important;
+  transform: scale(1.18);
+  transition: none !important;
+}
+
+html.privacy-mode .img-card::after,
+html.privacy-mode .g-card-thumb::after,
+html.privacy-mode .lightbox-img-wrap::after {
+  content: '🕶️ 隐私遮罩';
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.85rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: rgba(244, 241, 234, 0.72);
+  background: rgba(11, 12, 14, 0.58);
+  pointer-events: none;
+  z-index: 3;
+}
+
+html.privacy-mode .lightbox-img-wrap::after {
+  content: '🕶️ 隐私模式已开启（按 Alt+H 或点顶栏解除）';
+  font-size: 0.95rem;
+}

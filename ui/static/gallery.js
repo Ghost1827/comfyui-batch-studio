@@ -322,11 +322,17 @@
     try {
       const data = await api(it.meta_url);
       if (state.lbIndex !== idx) return;
+      if (data.abs_path) it.abs_path = data.abs_path;
       const p = data.parsed || {};
       if (!data.has_prompt) {
         if ($('btnLbRefine')) {
           $('btnLbRefine').disabled = true;
           $('btnLbRefine').textContent = '✨ 一键精修';
+        }
+        if ($('btnLbRerun')) {
+          $('btnLbRerun').disabled = true;
+          $('btnLbRerun').dataset.mode = 'reroll';
+          $('btnLbRerun').textContent = '🎲 同词换种精修';
         }
         $('gLbMeta').innerHTML = '<div class="field-hint">该图片不含 ComfyUI 内嵌配方元数据。</div>';
         return;
@@ -334,19 +340,33 @@
       if ($('btnLbRefine')) {
         $('btnLbRefine').disabled = false;
         $('btnLbRefine').textContent = p.fast_draft
-          ? '✨ 精修放大 (卸DMD2 1.5x)'
+          ? '✨ 一键精修 (原图1.5x)'
           : (p.hires ? '✨ 重新精修' : '✨ 一键精修');
+      }
+      if ($('btnLbRerun')) {
+        $('btnLbRerun').disabled = false;
+        $('btnLbRerun').dataset.mode = p.fast_draft ? 'rerun' : 'reroll';
+        $('btnLbRerun').textContent = p.fast_draft ? '🔁 同参重跑精修' : '🎲 同词换种精修';
       }
       const loras = (p.loras || []).map((l) => `${l.name} (${l.strength})`).join('\n') || '无';
       $('gLbMeta').innerHTML = `
         <div class="meta-kv">
-          <div class="meta-cell"><div class="meta-cell-k">Seed</div><div class="meta-cell-v">${escHtml(p.seed ?? '-')}</div></div>
+          <div class="meta-cell">
+            <div class="slider-label-row">
+              <span class="meta-cell-k">Seed</span>
+              ${p.seed != null ? '<button type="button" class="text-btn" id="btnCopyGallerySeed">复制</button>' : ''}
+            </div>
+            <div class="meta-cell-v">${escHtml(p.seed ?? '-')}</div>
+          </div>
           <div class="meta-cell"><div class="meta-cell-k">CFG / Steps</div><div class="meta-cell-v">${escHtml(p.cfg ?? '-')} / ${escHtml(p.steps ?? '-')}</div></div>
           <div class="meta-cell"><div class="meta-cell-k">采样器</div><div class="meta-cell-v">${escHtml(p.sampler ?? '-')} / ${escHtml(p.scheduler ?? '-')}</div></div>
           <div class="meta-cell"><div class="meta-cell-k">Hires Fix</div><div class="meta-cell-v">${p.hires ? `开启 (${p.hires_denoise})` : '关闭'}</div></div>
         </div>
         <div>
-          <div class="meta-cell-k" style="margin-bottom:4px">LoRA 槽位</div>
+          <div class="slider-label-row" style="margin-bottom:4px">
+            <span class="meta-cell-k">LoRA 槽位</span>
+            <button type="button" class="text-btn" id="btnCopyGalleryLora">复制 LoRA</button>
+          </div>
           <div class="dry-prompt">${escHtml(loras)}</div>
         </div>
         <div>
@@ -357,15 +377,39 @@
           <div class="dry-prompt">${escHtml(p.positive || '')}</div>
         </div>
         <div>
-          <div class="meta-cell-k" style="margin-bottom:4px">负向 Negative</div>
+          <div class="slider-label-row" style="margin-bottom:4px">
+            <span class="meta-cell-k">负向 Negative</span>
+            <button type="button" class="text-btn" id="btnCopyGalleryNeg">复制负向</button>
+          </div>
           <div class="dry-prompt" style="color:var(--text-2)">${escHtml(p.negative || '')}</div>
         </div>
       `;
+      const copySeedBtn = $('btnCopyGallerySeed');
+      if (copySeedBtn) {
+        copySeedBtn.onclick = async () => {
+          const ok = await copyText(p.seed);
+          toast(ok ? `已复制 Seed：${p.seed}` : '复制失败', ok ? 'ok' : 'error');
+        };
+      }
+      const copyLoraBtn = $('btnCopyGalleryLora');
+      if (copyLoraBtn) {
+        copyLoraBtn.onclick = async () => {
+          const ok = await copyText(loras);
+          toast(ok ? '已复制 LoRA 槽位' : '复制失败', ok ? 'ok' : 'error');
+        };
+      }
       const copyBtn = $('btnCopyGalleryPos');
       if (copyBtn) {
-        copyBtn.onclick = () => {
-          navigator.clipboard?.writeText(p.positive || '');
-          toast('已复制正向 Prompt', 'ok');
+        copyBtn.onclick = async () => {
+          const ok = await copyText(p.positive || '');
+          toast(ok ? '已复制正向 Prompt' : '复制失败', ok ? 'ok' : 'error');
+        };
+      }
+      const copyNegBtn = $('btnCopyGalleryNeg');
+      if (copyNegBtn) {
+        copyNegBtn.onclick = async () => {
+          const ok = await copyText(p.negative || '');
+          toast(ok ? '已复制负向 Negative' : '复制失败', ok ? 'ok' : 'error');
         };
       }
     } catch (err) {
@@ -373,20 +417,97 @@
     }
   }
 
-  async function refineCurrent() {
+  async function copyText(text) {
+    const str = String(text ?? '');
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(str);
+        return true;
+      } catch (_) {}
+    }
+    const ta = document.createElement('textarea');
+    ta.value = str;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (_) {}
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  async function copyImageToClipboard(imgUrl) {
+    if (!navigator.clipboard || typeof navigator.clipboard.write !== 'function' || typeof ClipboardItem === 'undefined' || !window.isSecureContext) {
+      toast('当前为非 HTTPS 局域网，浏览器限制无法直接复制图片；可长按大图复制或点「保存原图」', 'error');
+      return;
+    }
+    try {
+      const resp = await fetch(imgUrl, { cache: 'no-cache' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      let blob = await resp.blob();
+      if (blob.type !== 'image/png') {
+        const bmp = await createImageBitmap(blob);
+        const canvas = document.createElement('canvas');
+        canvas.width = bmp.width;
+        canvas.height = bmp.height;
+        canvas.getContext('2d').drawImage(bmp, 0, 0);
+        blob = await new Promise((resolve, reject) =>
+          canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG 编码失败'))), 'image/png')
+        );
+      }
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      toast('已复制原图到剪贴板，可直接 Ctrl+V 粘贴', 'ok');
+    } catch (err) {
+      toast(`复制图片失败：${err.message}`, 'error');
+    }
+  }
+
+  async function copyLbPath() {
     const it = state.items[state.lbIndex];
     if (!it) return;
-    const btn = $('btnLbRefine');
+    const fullPath = it.abs_path || it.rel || it.name;
+    const ok = await copyText(fullPath);
+    toast(ok ? `已复制路径：${fullPath}` : '复制失败，请手动复制', ok ? 'ok' : 'error');
+  }
+
+  async function copyLbImg() {
+    const it = state.items[state.lbIndex];
+    if (!it) return;
+    const btn = $('btnLbCopyImg');
     if (btn) btn.disabled = true;
     try {
-      await api('/api/refine', {
+      await copyImageToClipboard(it.full_url);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function refineCurrent(mode = 'auto') {
+    const it = state.items[state.lbIndex];
+    if (!it) return;
+    const btn = mode === 'auto' ? $('btnLbRefine') : $('btnLbRerun');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api('/api/refine', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ root: it.root, rel: it.rel, hires_denoise: 0.45 }),
+        body: JSON.stringify({ root: it.root, rel: it.rel, hires_denoise: 0.45, mode }),
       });
-      toast(`已发送一键精修任务到主控制台（同 Seed + Hires Fix）：${it.name}`, 'ok');
+      if (res.queued) {
+        toast(`📥 已加入精修队列（排队第 ${res.queue_pos} 位，可继续切图连点）：${it.name}`, 'ok');
+      } else {
+        const msg = mode === 'reroll'
+          ? `已发送同词换种精修到主控制台（相同词/LoRA + 新随机Seed + Hires Fix）：${it.name}`
+          : (mode === 'rerun'
+            ? `已发送同参从零重跑精修到主控制台（卸DMD2 → 28步 + Hires Fix）：${it.name}`
+            : `已发送一键精修任务到主控制台（同 Seed + Hires Fix）：${it.name}`);
+        toast(msg, 'ok');
+      }
     } catch (err) {
-      toast(`一键精修启动失败：${err.message}`, 'error');
+      toast(`${mode === 'auto' ? '一键精修' : '重跑精修'}启动失败：${err.message}`, 'error');
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -525,9 +646,12 @@
     $('gLbBackdrop').onclick = () => { $('gLightbox').hidden = true; state.lbIndex = -1; };
     $('btnLbPrev').onclick = () => openLightbox(state.lbIndex - 1);
     $('btnLbNext').onclick = () => openLightbox(state.lbIndex + 1);
-    if ($('btnLbRefine')) $('btnLbRefine').onclick = refineCurrent;
+    if ($('btnLbRefine')) $('btnLbRefine').onclick = () => refineCurrent('auto');
+    if ($('btnLbRerun')) $('btnLbRerun').onclick = () => refineCurrent($('btnLbRerun').dataset.mode || 'reroll');
     $('btnLbFav').onclick = () => toggleFav(state.lbIndex);
     $('btnLbMark').onclick = () => toggleMark(state.lbIndex);
+    if ($('btnLbCopyPath')) $('btnLbCopyPath').onclick = copyLbPath;
+    if ($('btnLbCopyImg')) $('btnLbCopyImg').onclick = copyLbImg;
     $('btnLbTrash').onclick = trashCurrent;
 
     document.addEventListener('keydown', (e) => {
@@ -553,8 +677,42 @@
     }, { passive: true });
   }
 
+  const PRIVACY_KEY = 'studio_privacy_mode';
+  const ORIGINAL_TITLE = 'ComfyUI Studio 远程图库';
+
+  function isPrivacyMode() {
+    return document.documentElement.classList.contains('privacy-mode');
+  }
+
+  function applyPrivacyMode(enabled, silent = false) {
+    const on = Boolean(enabled);
+    document.documentElement.classList.toggle('privacy-mode', on);
+    document.title = on ? '工作台 · 文件浏览' : ORIGINAL_TITLE;
+    try { localStorage.setItem(PRIVACY_KEY, on ? '1' : '0'); } catch (_) {}
+    const btn = $('btnTogglePrivacy');
+    if (btn) {
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', String(on));
+      btn.textContent = on ? '🕶️ 隐私中' : '🕶️ 隐私';
+    }
+    if (!silent) {
+      toast(on ? '🕶️ 已开启隐私模式：图库图片已全部遮罩（按 Alt+H 随时切换）' : '已关闭隐私模式，恢复图库预览', 'ok');
+    }
+  }
+
   async function init() {
+    applyPrivacyMode(isPrivacyMode(), true);
     bindEvents();
+    const privacyBtn = $('btnTogglePrivacy');
+    if (privacyBtn) {
+      privacyBtn.onclick = () => applyPrivacyMode(!isPrivacyMode());
+    }
+    document.addEventListener('keydown', (e) => {
+      if (e.altKey && (e.key === 'h' || e.key === 'H')) {
+        e.preventDefault();
+        applyPrivacyMode(!isPrivacyMode());
+      }
+    });
     const params = new URLSearchParams(window.location.search);
     if (params.get('root') === 'archive') {
       state.root = 'archive';

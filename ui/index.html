@@ -7,6 +7,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <title>ComfyUI Studio 出图控制台</title>
+  <script>try{if(localStorage.getItem('studio_privacy_mode')==='1'){document.documentElement.classList.add('privacy-mode');document.title='工作台 · 任务监控';}}catch(_){}</script>
   <link rel="manifest" href="/static/manifest.json" />
   <link rel="icon" type="image/png" href="/static/icon-192.png" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
@@ -41,6 +42,7 @@
           </div>
           <button type="button" class="nav-btn" id="btnRefreshMeta" title="重新读取预设词表">刷新词表</button>
           <button type="button" class="nav-btn fav-nav-btn" id="btnToggleFavView" aria-pressed="false" title="查看我的收藏角色与主题">★ 收藏 <span class="fav-nav-badge" id="favNavCount" hidden>0</span></button>
+          <button type="button" class="nav-btn privacy-nav-btn" id="btnTogglePrivacy" aria-pressed="false" title="防社死隐私模式：隐藏所有预览图与大图（快捷键 Alt+H，刷新零闪烁保持）">🕶️ 隐私</button>
           <button type="button" class="nav-btn" id="btnOpenSettings" title="配置 ComfyUI、默认底模与输出目录">⚙ 设置</button>
           <button type="button" class="nav-btn accent-link" id="btnOpenGallery">打开图库</button>
         </div>
@@ -588,7 +590,10 @@
         </div>
         <div class="lb-actions">
           <button type="button" class="btn-primary compact-btn" id="btnConLbRefine" title="用完全相同的 Seed、提示词与 LoRA 重跑一遍完整 Hires Fix 高清精修">✨ 一键精修</button>
+          <button type="button" class="btn-secondary compact-btn" id="btnConLbRerun" title="从零重跑完整 28 步 + 1.5x Hires Fix（DMD2快图卸加速同参重跑；普通图同词换随机Seed避开结构崩坏）">🔁 同参重跑精修</button>
           <button type="button" class="btn-secondary compact-btn" id="btnConLbFav">☆ 收藏</button>
+          <button type="button" class="btn-secondary compact-btn" id="btnConLbCopyPath" title="复制图片完整本地路径">📋 复制路径</button>
+          <button type="button" class="btn-secondary compact-btn" id="btnConLbCopyImg" title="复制原图到系统剪贴板（本机 127.0.0.1 直接 Ctrl+V 粘贴）">🖼️ 复制图片</button>
           <a class="btn-secondary compact-btn" id="btnConLbDownload" download>保存原图</a>
           <button type="button" class="btn-danger compact-btn" id="btnConLbTrash">删进回收站</button>
         </div>

@@ -27,7 +27,7 @@
       "pos": "upper body, portrait framing, balanced composition",
       "neg": "",
       "neg_off": [],
-      "excl_tags": [],
+      "excl_tags": ["scope:upper"],
       "unique_tags": [],
       "conflicts": []
     },
@@ -39,7 +39,7 @@
       "pos": "cowboy shot, medium shot, dynamic framing",
       "neg": "",
       "neg_off": [],
-      "excl_tags": [],
+      "excl_tags": ["scope:upper"],
       "unique_tags": [],
       "conflicts": []
     },
@@ -87,7 +87,7 @@
       "pos": "from behind, looking back over shoulder, upper body, cinematic framing",
       "neg": "",
       "neg_off": [],
-      "excl_tags": [],
+      "excl_tags": ["scope:upper"],
       "unique_tags": ["res:camera_angle"],
       "conflicts": []
     },

@@ -982,7 +982,8 @@
     }
     const pct = state.runTotal > 0 ? Math.min(100, Math.round((state.runDone / state.runTotal) * 100)) : 0;
     $('progressFill').style.width = `${pct}%`;
-    $('progressStat').textContent = `${state.runDone} / ${state.runTotal} (${pct}%)`;
+    const qNote = state.queueLen > 0 ? ` · 排队 +${state.queueLen}` : '';
+    $('progressStat').textContent = `${state.runDone} / ${state.runTotal} (${pct}%)${qNote}`;
   }
 
   function renderRunState(snap) {
@@ -994,6 +995,7 @@
     state.runStartedAt = snap.started_at || null;
     state.runDone = Number(snap.done || 0);
     state.runTotal = Number(snap.total || 0);
+    state.queueLen = Number(snap.queue_len || 0);
     state.activeBatch = snap.batch_name || '';
 
     $('btnStartGen').hidden = state.running;
@@ -1167,11 +1169,17 @@
     try {
       const data = await api(`/api/batches/meta?batch=${encodeURIComponent(it.batch)}&file=${encodeURIComponent(it.file)}`);
       if (state.lbIndex !== idx) return;
+      if (data.abs_path) it.abs_path = data.abs_path;
       const p = data.parsed || {};
       if (!data.has_prompt) {
         if ($('btnConLbRefine')) {
           $('btnConLbRefine').disabled = true;
           $('btnConLbRefine').textContent = '✨ 一键精修';
+        }
+        if ($('btnConLbRerun')) {
+          $('btnConLbRerun').disabled = true;
+          $('btnConLbRerun').dataset.mode = 'reroll';
+          $('btnConLbRerun').textContent = '🎲 同词换种精修';
         }
         $('lightboxMetaBody').innerHTML = '<div class="field-hint">该图片不含 ComfyUI 内嵌工作流元数据。</div>';
         return;
@@ -1179,19 +1187,33 @@
       if ($('btnConLbRefine')) {
         $('btnConLbRefine').disabled = false;
         $('btnConLbRefine').textContent = p.fast_draft
-          ? '✨ 精修放大 (卸DMD2 1.5x)'
+          ? '✨ 一键精修 (原图1.5x)'
           : (p.hires ? '✨ 重新精修' : '✨ 一键精修');
+      }
+      if ($('btnConLbRerun')) {
+        $('btnConLbRerun').disabled = false;
+        $('btnConLbRerun').dataset.mode = p.fast_draft ? 'rerun' : 'reroll';
+        $('btnConLbRerun').textContent = p.fast_draft ? '🔁 同参重跑精修' : '🎲 同词换种精修';
       }
       const loras = (p.loras || []).map((l) => `${l.name} (${l.strength})`).join('\n') || '无';
       $('lightboxMetaBody').innerHTML = `
         <div class="meta-kv">
-          <div class="meta-cell"><div class="meta-cell-k">Seed</div><div class="meta-cell-v">${escHtml(p.seed ?? '-')}</div></div>
+          <div class="meta-cell">
+            <div class="slider-label-row">
+              <span class="meta-cell-k">Seed</span>
+              ${p.seed != null ? '<button type="button" class="text-btn" id="btnCopyLightboxSeed">复制</button>' : ''}
+            </div>
+            <div class="meta-cell-v">${escHtml(p.seed ?? '-')}</div>
+          </div>
           <div class="meta-cell"><div class="meta-cell-k">CFG / Steps</div><div class="meta-cell-v">${escHtml(p.cfg ?? '-')} / ${escHtml(p.steps ?? '-')}</div></div>
           <div class="meta-cell"><div class="meta-cell-k">采样器</div><div class="meta-cell-v">${escHtml(p.sampler ?? '-')} / ${escHtml(p.scheduler ?? '-')}</div></div>
           <div class="meta-cell"><div class="meta-cell-k">Hires Fix</div><div class="meta-cell-v">${p.hires ? `开启 (denoise ${p.hires_denoise})` : '关闭'}</div></div>
         </div>
         <div>
-          <div class="meta-cell-k" style="margin-bottom:4px">LoRA 槽位</div>
+          <div class="slider-label-row" style="margin-bottom:4px">
+            <span class="meta-cell-k">LoRA 槽位</span>
+            <button type="button" class="text-btn" id="btnCopyLightboxLora">复制 LoRA</button>
+          </div>
           <div class="dry-prompt">${escHtml(loras)}</div>
         </div>
         <div>
@@ -1202,15 +1224,39 @@
           <div class="dry-prompt">${escHtml(p.positive || '')}</div>
         </div>
         <div>
-          <div class="meta-cell-k" style="margin-bottom:4px">负向 Negative</div>
+          <div class="slider-label-row" style="margin-bottom:4px">
+            <span class="meta-cell-k">负向 Negative</span>
+            <button type="button" class="text-btn" id="btnCopyLightboxNeg">复制负向</button>
+          </div>
           <div class="dry-prompt" style="color:var(--text-2)">${escHtml(p.negative || '')}</div>
         </div>
       `;
+      const copySeedBtn = $('btnCopyLightboxSeed');
+      if (copySeedBtn) {
+        copySeedBtn.onclick = async () => {
+          const ok = await copyText(p.seed);
+          toast(ok ? `已复制 Seed：${p.seed}` : '复制失败', ok ? 'ok' : 'error');
+        };
+      }
+      const copyLoraBtn = $('btnCopyLightboxLora');
+      if (copyLoraBtn) {
+        copyLoraBtn.onclick = async () => {
+          const ok = await copyText(loras);
+          toast(ok ? '已复制 LoRA 槽位' : '复制失败', ok ? 'ok' : 'error');
+        };
+      }
       const copyBtn = $('btnCopyLightboxPos');
       if (copyBtn) {
-        copyBtn.onclick = () => {
-          navigator.clipboard?.writeText(p.positive || '');
-          toast('已复制正向 Prompt', 'ok');
+        copyBtn.onclick = async () => {
+          const ok = await copyText(p.positive || '');
+          toast(ok ? '已复制正向 Prompt' : '复制失败', ok ? 'ok' : 'error');
+        };
+      }
+      const copyNegBtn = $('btnCopyLightboxNeg');
+      if (copyNegBtn) {
+        copyNegBtn.onclick = async () => {
+          const ok = await copyText(p.negative || '');
+          toast(ok ? '已复制负向 Negative' : '复制失败', ok ? 'ok' : 'error');
         };
       }
     } catch (err) {
@@ -1237,23 +1283,100 @@
     }
   }
 
-  async function refineConLbCurrent() {
+  async function copyText(text) {
+    const str = String(text ?? '');
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(str);
+        return true;
+      } catch (_) {}
+    }
+    const ta = document.createElement('textarea');
+    ta.value = str;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (_) {}
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  async function copyImageToClipboard(imgUrl) {
+    if (!navigator.clipboard || typeof navigator.clipboard.write !== 'function' || typeof ClipboardItem === 'undefined' || !window.isSecureContext) {
+      toast('当前为非 HTTPS 局域网，浏览器限制无法直接复制图片；可长按大图复制或点「保存原图」', 'error');
+      return;
+    }
+    try {
+      const resp = await fetch(imgUrl, { cache: 'no-cache' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      let blob = await resp.blob();
+      if (blob.type !== 'image/png') {
+        const bmp = await createImageBitmap(blob);
+        const canvas = document.createElement('canvas');
+        canvas.width = bmp.width;
+        canvas.height = bmp.height;
+        canvas.getContext('2d').drawImage(bmp, 0, 0);
+        blob = await new Promise((resolve, reject) =>
+          canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG 编码失败'))), 'image/png')
+        );
+      }
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      toast('已复制原图到剪贴板，可直接 Ctrl+V 粘贴', 'ok');
+    } catch (err) {
+      toast(`复制图片失败：${err.message}`, 'error');
+    }
+  }
+
+  async function copyConLbPath() {
+    const it = state.previewItems[state.lbIndex];
+    if (!it) return;
+    const fullPath = it.abs_path || `${it.batch}/${it.file}`;
+    const ok = await copyText(fullPath);
+    toast(ok ? `已复制路径：${fullPath}` : '复制失败，请手动复制', ok ? 'ok' : 'error');
+  }
+
+  async function copyConLbImg() {
     const it = state.previewItems[state.lbIndex];
     if (!it) return;
     const rel = `${it.batch}/${it.file}`;
-    const btn = $('btnConLbRefine');
+    const fullUrl = it.url || `/api/gallery/file?root=out&rel=${encodeURIComponent(rel)}`;
+    const btn = $('btnConLbCopyImg');
     if (btn) btn.disabled = true;
     try {
-      await api('/api/refine', {
+      await copyImageToClipboard(fullUrl);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function refineConLbCurrent(mode = 'auto') {
+    const it = state.previewItems[state.lbIndex];
+    if (!it) return;
+    const rel = `${it.batch}/${it.file}`;
+    const btn = mode === 'auto' ? $('btnConLbRefine') : $('btnConLbRerun');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api('/api/refine', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ root: 'out', rel, hires_denoise: 0.45 }),
+        body: JSON.stringify({ root: 'out', rel, hires_denoise: 0.45, mode }),
       });
-      $('lightbox').hidden = true;
-      state.lbIndex = -1;
-      toast(`已启动一键精修（同 Seed + Hires Fix）：${it.file}`, 'ok');
+      if (res.queued) {
+        toast(`📥 已加入精修队列（排队第 ${res.queue_pos} 位，可继续切图连点）：${it.file}`, 'ok');
+      } else {
+        const msg = mode === 'reroll'
+          ? `已启动同词换种精修（相同词/LoRA + 新随机Seed + Hires Fix）：${it.file}`
+          : (mode === 'rerun'
+            ? `已启动同参从零重跑精修（卸DMD2 → 28步 + Hires Fix）：${it.file}`
+            : `已启动一键精修（同 Seed + Hires Fix）：${it.file}`);
+        toast(msg, 'ok');
+      }
     } catch (err) {
-      toast(`一键精修启动失败：${err.message}`, 'error');
+      toast(`${mode === 'auto' ? '一键精修' : '重跑精修'}启动失败：${err.message}`, 'error');
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -1346,6 +1469,7 @@
         const p = JSON.parse(ev.data);
         state.runDone = Number(p.done || 0);
         state.runTotal = Number(p.total || 0);
+        if (p.queue_len !== undefined) state.queueLen = Number(p.queue_len || 0);
         if (p.stop_mode) state.runStopMode = p.stop_mode;
         if (p.stop_time !== undefined) state.runStopTime = p.stop_time || '';
         if (p.stop_at !== undefined) state.runStopAt = p.stop_at;
@@ -1373,7 +1497,7 @@
           switchOutputTab('dryrun');
           toast(`DryRun 完成，共解析 ${snap.dry_jobs.length} 条任务配方`, 'ok');
         } else if (snap.mode === 'generate' && snap.exit_code === 0) {
-          switchOutputTab('images');
+          if (!isPrivacyMode()) switchOutputTab('images');
           toast(`本批出图完成，共产出 ${snap.images.length} 张`, 'ok');
         } else if (snap.error) {
           toast(snap.error, 'error');
@@ -1936,8 +2060,11 @@
     $('lightboxBackdrop').onclick = () => { $('lightbox').hidden = true; state.lbIndex = -1; };
     $('btnConLbPrev').onclick = () => openLightboxByIndex(state.lbIndex - 1);
     $('btnConLbNext').onclick = () => openLightboxByIndex(state.lbIndex + 1);
-    if ($('btnConLbRefine')) $('btnConLbRefine').onclick = refineConLbCurrent;
+    if ($('btnConLbRefine')) $('btnConLbRefine').onclick = () => refineConLbCurrent('auto');
+    if ($('btnConLbRerun')) $('btnConLbRerun').onclick = () => refineConLbCurrent($('btnConLbRerun').dataset.mode || 'reroll');
     $('btnConLbFav').onclick = toggleConLbFav;
+    if ($('btnConLbCopyPath')) $('btnConLbCopyPath').onclick = copyConLbPath;
+    if ($('btnConLbCopyImg')) $('btnConLbCopyImg').onclick = copyConLbImg;
     $('btnConLbTrash').onclick = trashConLbCurrent;
     document.addEventListener('keydown', (e) => {
       if ($('lightbox').hidden) return;
@@ -1994,6 +2121,16 @@
     $('btnOpenGallery').onclick = () => {
       window.location.href = '/gallery';
     };
+    const privacyBtn = $('btnTogglePrivacy');
+    if (privacyBtn) {
+      privacyBtn.onclick = () => applyPrivacyMode(!isPrivacyMode());
+    }
+    document.addEventListener('keydown', (e) => {
+      if (e.altKey && (e.key === 'h' || e.key === 'H')) {
+        e.preventDefault();
+        applyPrivacyMode(!isPrivacyMode());
+      }
+    });
 
     // Remote popover
     $('btnRemote').onclick = () => {
@@ -2016,8 +2153,34 @@
     });
   }
 
+  /* ---------- Privacy / Boss-Key Mode ---------- */
+  const PRIVACY_KEY = 'studio_privacy_mode';
+  const ORIGINAL_TITLE = 'ComfyUI Studio 出图控制台';
+
+  function isPrivacyMode() {
+    return document.documentElement.classList.contains('privacy-mode');
+  }
+
+  function applyPrivacyMode(enabled, silent = false) {
+    const on = Boolean(enabled);
+    document.documentElement.classList.toggle('privacy-mode', on);
+    document.title = on ? '工作台 · 任务监控' : ORIGINAL_TITLE;
+    try { localStorage.setItem(PRIVACY_KEY, on ? '1' : '0'); } catch (_) {}
+    const btn = $('btnTogglePrivacy');
+    if (btn) {
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', String(on));
+      btn.textContent = on ? '🕶️ 隐私中' : '🕶️ 隐私';
+    }
+    if (on) switchOutputTab('logs');
+    if (!silent) {
+      toast(on ? '🕶️ 已开启隐私模式：所有预览图已遮罩（按 Alt+H 随时切换）' : '已关闭隐私模式，恢复图片预览', 'ok');
+    }
+  }
+
   /* ---------- Init ---------- */
   async function init() {
+    applyPrivacyMode(isPrivacyMode(), true);
     loadPresets();
     bindEvents();
     try {

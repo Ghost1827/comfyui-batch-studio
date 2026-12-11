@@ -7,6 +7,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <title>ComfyUI Studio 远程图库</title>
+  <script>try{if(localStorage.getItem('studio_privacy_mode')==='1'){document.documentElement.classList.add('privacy-mode');document.title='工作台 · 文件浏览';}}catch(_){}</script>
   <link rel="manifest" href="/static/manifest.json" />
   <link rel="icon" type="image/png" href="/static/icon-192.png" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
@@ -30,6 +31,7 @@
         </div>
 
         <div class="topbar-tools">
+          <button type="button" class="nav-btn privacy-nav-btn" id="btnTogglePrivacy" aria-pressed="false" title="防社死隐私模式：隐藏所有图片缩略图与大图（快捷键 Alt+H，刷新零闪烁保持）">🕶️ 隐私</button>
           <button type="button" class="nav-btn" id="btnRefreshGallery">刷新索引</button>
           <a class="nav-btn accent-link" href="/">出图控制台</a>
         </div>
@@ -98,8 +100,11 @@
 
         <div class="g-lb-actions">
           <button type="button" class="btn-primary compact-btn" id="btnLbRefine" title="用完全相同的 Seed、提示词与 LoRA 重跑一遍完整 Hires Fix 高清精修">✨ 一键精修</button>
+          <button type="button" class="btn-secondary compact-btn" id="btnLbRerun" title="从零重跑完整 28 步 + 1.5x Hires Fix（DMD2快图卸加速同参重跑；普通图同词换随机Seed避开结构崩坏）">🔁 同参重跑精修</button>
           <button type="button" class="btn-secondary compact-btn" id="btnLbFav">☆ 收藏</button>
           <button type="button" class="btn-secondary compact-btn" id="btnLbMark" title="标记上次看到这里（快捷键 M）">🔖 标记位置</button>
+          <button type="button" class="btn-secondary compact-btn" id="btnLbCopyPath" title="复制图片完整本地路径">📋 复制路径</button>
+          <button type="button" class="btn-secondary compact-btn" id="btnLbCopyImg" title="复制原图到系统剪贴板（本机 127.0.0.1 直接 Ctrl+V 粘贴）">🖼️ 复制图片</button>
           <a class="btn-secondary compact-btn" id="btnLbDownload" download>保存原图</a>
           <button type="button" class="btn-danger compact-btn" id="btnLbTrash">删进回收站</button>
         </div>

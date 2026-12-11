@@ -397,6 +397,7 @@ class JobRunner:
         self.refs_root = refs_root
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._refine_queue: list[dict[str, Any]] = []
         self._state: dict[str, Any] = {
             "running": False,
             "mode": None,
@@ -437,6 +438,8 @@ class JobRunner:
                 "images": list(self._state["images"]),
                 "dry_jobs": list(self._state["dry_jobs"]),
                 "error": self._state["error"],
+                "queue_len": len(self._refine_queue),
+                "queue_items": [q["file"] for q in self._refine_queue],
             }
 
     def validate_and_build(self, payload: dict[str, Any]) -> tuple[dict[str, Any], str, dict[str, Any]]:
@@ -716,7 +719,7 @@ class JobRunner:
         t.start()
         return self.snapshot()
 
-    def start_refine(self, src: Path, hires_denoise: float = 0.45, dry_run: bool = False) -> dict[str, Any]:
+    def start_refine(self, src: Path, hires_denoise: float = 0.45, dry_run: bool = False, mode: str = "auto") -> dict[str, Any]:
         meta_res = extract_png_metadata(src)
         if not meta_res.get("has_prompt"):
             raise ValueError("该图片不含 ComfyUI 内嵌工作流元数据，无法一键精修")
@@ -762,17 +765,23 @@ class JobRunner:
                 lstr = 0.6
             slots.append({"name": lname, "str": round(lstr, 3)})
 
+        mode_norm = str(mode or "auto").strip().lower()
+        is_rerun = mode_norm == "rerun"
+        is_reroll = mode_norm == "reroll"
+        use_img2img = is_fast_draft and (not is_rerun) and (not is_reroll)
+        eff_seed = -1 if is_reroll else seed
+
         stem = re.sub(r"_00001_$", "", src.stem)
         refine_job = {
             "index": 1,
-            "prefix": f"{stem}_refine" if is_fast_draft else f"{stem}_hires",
+            "prefix": f"{stem}_reroll_hires" if is_reroll else (f"{stem}_rerun_hires" if is_rerun else (f"{stem}_refine" if use_img2img else f"{stem}_hires")),
             "char": "refine",
             "theme": "refine",
-            "scene": "refine" if is_fast_draft else "hires",
+            "scene": "hires_reroll" if is_reroll else ("hires_rerun" if is_rerun else ("refine" if use_img2img else "hires")),
             "body": "refine",
             "prompt": pos,
             "negative": neg,
-            "seed": seed,
+            "seed": eff_seed,
             "width": width,
             "height": height,
             "steps": steps,
@@ -782,7 +791,7 @@ class JobRunner:
             "hires_denoise": round(eff_denoise, 3),
             "skip_hires": False,
             "fast_draft": False,
-            "refine_image": str(src) if is_fast_draft else "",
+            "refine_image": str(src) if use_img2img else "",
             "slots": slots,
         }
         args_obj = {
@@ -791,7 +800,7 @@ class JobRunner:
             "themes": ["refine"],
             "refine_job": refine_job,
             "count": 1,
-            "seed": seed,
+            "seed": eff_seed,
             "stop_time": "",
             "dry_run": bool(dry_run),
             "skip_hires": False,
@@ -799,48 +808,83 @@ class JobRunner:
             "cfg": round(cfg_val, 2),
             "hires_denoise": round(eff_denoise, 3),
         }
-        preview = (
-            f"✨ 一键精修 (卸DMD2 · 1.5x {steps}步 denoise={eff_denoise:g}): {src.name} [seed={seed}]"
-            if is_fast_draft
-            else f"✨ 一键精修 (Hires Fix denoise={eff_denoise:g}): {src.name} [seed={seed}]"
-        )
+        if is_reroll:
+            preview = f"🎲 同词换种精修 (相同词/LoRA + 新随机Seed → {steps}步 CFG {cfg_val:g} + 1.5x Hires Fix): {src.name}"
+        elif is_rerun:
+            preview = f"🔁 同参从零重跑精修 (卸DMD2 → {steps}步 CFG {cfg_val:g} + 1.5x Hires Fix): {src.name} [seed={seed}]"
+        elif use_img2img:
+            preview = f"✨ 一键精修 (卸DMD2 · 1.5x {steps}步 denoise={eff_denoise:g}): {src.name} [seed={seed}]"
+        else:
+            preview = f"✨ 一键精修 (Hires Fix denoise={eff_denoise:g}): {src.name} [seed={seed}]"
 
+        queued = False
+        queue_pos = 0
         with self._lock:
-            if self._state["running"]:
-                raise RuntimeError("当前已有正在运行的出图任务（单卡独占保护），请等待结束或先中断当前任务")
-            if not dry_run:
-                st = self.comfy.get_status()
-                if st["state"] != "ok":
-                    raise RuntimeError(f"ComfyUI 当前状态为「{st.get('label', st['state'])}」，请先启动本机 ComfyUI 或点击右上角「⚙ 设置」检查连接")
+            if self._state["running"] and not dry_run:
+                self._refine_queue.append(
+                    {
+                        "args_obj": args_obj,
+                        "preview": preview,
+                        "file": src.name,
+                        "mode": mode_norm,
+                    }
+                )
+                queued = True
+                queue_pos = len(self._refine_queue)
+            else:
+                if self._state["running"]:
+                    raise RuntimeError("当前已有正在运行的出图任务（单卡独占保护），请等待结束或先中断当前任务")
+                if not dry_run:
+                    st = self.comfy.get_status()
+                    if st["state"] != "ok":
+                        raise RuntimeError(f"ComfyUI 当前状态为「{st.get('label', st['state'])}」，请先启动本机 ComfyUI 或点击右上角「⚙ 设置」检查连接")
 
-            self._stop_event.clear()
-            self._state = {
-                "running": True,
-                "mode": "dryrun" if dry_run else "generate",
-                "stop_mode": "count",
-                "stop_time": "",
-                "stop_at": None,
-                "started_at": time.time(),
-                "finished_at": None,
-                "exit_code": None,
-                "total": 1,
-                "done": 0,
-                "batch_dir": "",
-                "batch_name": "",
-                "command_preview": preview,
-                "logs": [{"t": now_str(), "level": "cmd", "text": f"$ {preview}"}],
-                "images": [],
-                "dry_jobs": [],
-                "error": "",
+                self._stop_event.clear()
+                self._state = {
+                    "running": True,
+                    "mode": "dryrun" if dry_run else "generate",
+                    "stop_mode": "count",
+                    "stop_time": "",
+                    "stop_at": None,
+                    "started_at": time.time(),
+                    "finished_at": None,
+                    "exit_code": None,
+                    "total": 1,
+                    "done": 0,
+                    "batch_dir": "",
+                    "batch_name": "",
+                    "command_preview": preview,
+                    "logs": [{"t": now_str(), "level": "cmd", "text": f"$ {preview}"}],
+                    "images": [],
+                    "dry_jobs": [],
+                    "error": "",
+                }
+
+        if queued:
+            self._append_log("info", f"📥 已加入精修队列（当前排队第 {queue_pos} 位）：{preview}")
+            self.hub.broadcast("progress", self._progress_payload())
+            return {
+                "queued": True,
+                "queue_pos": queue_pos,
+                "queue_len": queue_pos,
+                "state": self.snapshot(),
             }
 
         self.hub.broadcast("state", self.snapshot())
         t = threading.Thread(target=self._run_worker, args=(args_obj, None), daemon=True)
         t.start()
-        return self.snapshot()
+        return {
+            "queued": False,
+            "queue_pos": 0,
+            "queue_len": 0,
+            "state": self.snapshot(),
+        }
 
     def stop(self) -> dict[str, Any]:
+        dropped_q = 0
         with self._lock:
+            dropped_q = len(self._refine_queue)
+            self._refine_queue.clear()
             if not self._state["running"]:
                 return {"ok": True, "message": "当前没有运行中的任务"}
             is_gen = self._state["mode"] == "generate"
@@ -848,8 +892,9 @@ class JobRunner:
 
         if is_gen:
             self.comfy.interrupt()
-        self._append_log("warn", "已收到手动中断指令，正在停止任务并中断 ComfyUI 当前采样...")
-        return {"ok": True, "message": "已发送中断信号"}
+        q_note = f"（已同步清空待跑精修队列 {dropped_q} 张）" if dropped_q > 0 else ""
+        self._append_log("warn", f"已收到手动中断指令，正在停止任务并中断 ComfyUI 当前采样...{q_note}")
+        return {"ok": True, "message": f"已发送中断信号{q_note}"}
 
     def _append_log(self, level: str, text: str) -> None:
         entry = {"t": now_str(), "level": level, "text": text}
@@ -872,6 +917,7 @@ class JobRunner:
                 "started_at": self._state["started_at"],
                 "batch_name": self._state["batch_name"],
                 "batch_dir": self._state["batch_dir"],
+                "queue_len": len(self._refine_queue),
             }
 
     def _run_worker(self, args_obj: dict[str, Any], stop_at: float | None) -> None:
@@ -921,22 +967,63 @@ class JobRunner:
                 on_progress=on_progress,
                 on_image=on_image,
             )
+            next_job: dict[str, Any] | None = None
+            rem_q = 0
             with self._lock:
-                self._state["running"] = False
-                self._state["finished_at"] = time.time()
-                self._state["exit_code"] = 0 if not self._stop_event.is_set() else 130
                 self._state["dry_jobs"] = res.get("dry_jobs") or []
-                if self._stop_event.is_set():
-                    self._state["error"] = "任务已手动中断"
-            self.hub.broadcast("done", self.snapshot())
+                if (not self._stop_event.is_set()) and self._refine_queue:
+                    next_job = self._refine_queue.pop(0)
+                    rem_q = len(self._refine_queue)
+                    self._state["running"] = True
+                    self._state["mode"] = "generate"
+                    self._state["stop_mode"] = "count"
+                    self._state["stop_time"] = ""
+                    self._state["stop_at"] = None
+                    self._state["started_at"] = time.time()
+                    self._state["finished_at"] = None
+                    self._state["exit_code"] = None
+                    self._state["total"] = 1
+                    self._state["done"] = 0
+                    self._state["command_preview"] = next_job["preview"]
+                    self._state["error"] = ""
+                else:
+                    self._state["running"] = False
+                    self._state["finished_at"] = time.time()
+                    self._state["exit_code"] = 0 if not self._stop_event.is_set() else 130
+                    if self._stop_event.is_set():
+                        self._state["error"] = "任务已手动中断"
+            if next_job is not None:
+                rem_note = f"（队列剩余 {rem_q} 张）" if rem_q > 0 else "（队列最后 1 张）"
+                self._append_log("cmd", f"▶ 自动续跑精修队列{rem_note}：$ {next_job['preview']}")
+                self.hub.broadcast("state", self.snapshot())
+                threading.Thread(target=self._run_worker, args=(next_job["args_obj"], None), daemon=True).start()
+            else:
+                self.hub.broadcast("done", self.snapshot())
         except Exception as exc:
             self._append_log("error", f"执行异常: {exc}")
+            next_job_err: dict[str, Any] | None = None
+            rem_q_err = 0
             with self._lock:
-                self._state["running"] = False
-                self._state["finished_at"] = time.time()
-                self._state["exit_code"] = -1
-                self._state["error"] = str(exc)
-            self.hub.broadcast("done", self.snapshot())
+                if (not self._stop_event.is_set()) and self._refine_queue:
+                    next_job_err = self._refine_queue.pop(0)
+                    rem_q_err = len(self._refine_queue)
+                    self._state["running"] = True
+                    self._state["started_at"] = time.time()
+                    self._state["total"] = 1
+                    self._state["done"] = 0
+                    self._state["command_preview"] = next_job_err["preview"]
+                    self._state["error"] = ""
+                else:
+                    self._state["running"] = False
+                    self._state["finished_at"] = time.time()
+                    self._state["exit_code"] = -1
+                    self._state["error"] = str(exc)
+            if next_job_err is not None:
+                self._append_log("cmd", f"▶ 跳过异常任务，继续跑精修队列（剩余 {rem_q_err} 张）：$ {next_job_err['preview']}")
+                self.hub.broadcast("state", self.snapshot())
+                threading.Thread(target=self._run_worker, args=(next_job_err["args_obj"], None), daemon=True).start()
+            else:
+                self.hub.broadcast("done", self.snapshot())
 
 
 class _SHFILEOPSTRUCTW(ctypes.Structure):
@@ -1812,7 +1899,9 @@ def make_handler(
                     if not fname or not str(cand).startswith(str(bdir)) or not cand.is_file():
                         self._send_json(404, {"error": "Not found"})
                         return
-                    self._send_json(200, extract_png_metadata(cand))
+                    meta_out = extract_png_metadata(cand)
+                    meta_out["abs_path"] = str(cand)
+                    self._send_json(200, meta_out)
                     return
 
                 if path == "/api/gallery/folders":
@@ -1878,7 +1967,9 @@ def make_handler(
                     root_key = qs.get("root", ["out"])[0]
                     rel = qs.get("rel", [""])[0]
                     src = gallery.resolve_item(root_key, rel)
-                    self._send_json(200, extract_png_metadata(src))
+                    meta_out = extract_png_metadata(src)
+                    meta_out["abs_path"] = str(src)
+                    self._send_json(200, meta_out)
                     return
 
                 if path == "/api/stream":
@@ -2106,9 +2197,23 @@ def make_handler(
                     rel = str(payload.get("rel") or "")
                     denoise = float(payload.get("hires_denoise", 0.45) or 0.45)
                     dry_run = bool(payload.get("dry_run", False))
+                    mode = str(payload.get("mode") or "auto").strip().lower()
+                    if mode not in ("auto", "rerun", "reroll"):
+                        mode = "auto"
                     src = gallery.resolve_item(root_key, rel)
-                    st = runner.start_refine(src, hires_denoise=denoise, dry_run=dry_run)
-                    self._send_json(200, {"ok": True, "state": st})
+                    res = runner.start_refine(src, hires_denoise=denoise, dry_run=dry_run, mode=mode)
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "queued": res["queued"],
+                            "queue_pos": res["queue_pos"],
+                            "queue_len": res["queue_len"],
+                            "state": res["state"],
+                            "file": src.name,
+                            "mode": mode,
+                        },
+                    )
                     return
 
                 if path == "/api/gallery/trash":

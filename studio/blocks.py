@@ -136,7 +136,7 @@ STANDARD_AXES: dict[str, dict[str, Any]] = {
     },
     "scope": {
         "label": "景别范围",
-        "values": {"closeup": "面部特写", "fullbody": "需要全身"},
+        "values": {"closeup": "面部特写", "upper": "半身/牛仔景别", "fullbody": "需要全身"},
     },
     "mood": {
         "label": "情绪基调",
