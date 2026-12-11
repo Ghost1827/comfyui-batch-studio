@@ -75,6 +75,8 @@
     presets: [],
   };
 
+  let batchFilesReqSeq = 0;
+
   const $ = (id) => document.getElementById(id);
 
   function escHtml(s) {
@@ -1103,13 +1105,17 @@
   async function viewBatch(batchName) {
     state.selectedBatchView = batchName;
     if (!batchName) {
+      batchFilesReqSeq += 1;
       renderImages(state.runImages);
       return;
     }
     try {
+      const reqSeq = ++batchFilesReqSeq;
       const data = await api(`/api/batches/files?batch=${encodeURIComponent(batchName)}`);
+      if (reqSeq !== batchFilesReqSeq || state.selectedBatchView !== batchName) return;
       renderImages(data.files || []);
     } catch (err) {
+      if (state.selectedBatchView !== batchName) return;
       toast(`加载批次失败：${err.message}`, 'error');
     }
   }
@@ -1207,7 +1213,7 @@
           </div>
           <div class="meta-cell"><div class="meta-cell-k">CFG / Steps</div><div class="meta-cell-v">${escHtml(p.cfg ?? '-')} / ${escHtml(p.steps ?? '-')}</div></div>
           <div class="meta-cell"><div class="meta-cell-k">采样器</div><div class="meta-cell-v">${escHtml(p.sampler ?? '-')} / ${escHtml(p.scheduler ?? '-')}</div></div>
-          <div class="meta-cell"><div class="meta-cell-k">Hires Fix</div><div class="meta-cell-v">${p.hires ? `开启 (denoise ${p.hires_denoise})` : '关闭'}</div></div>
+          <div class="meta-cell"><div class="meta-cell-k">Hires Fix</div><div class="meta-cell-v">${p.hires ? `开启 (denoise ${escHtml(String(p.hires_denoise ?? '-'))})` : '关闭'}</div></div>
         </div>
         <div>
           <div class="slider-label-row" style="margin-bottom:4px">
@@ -1395,14 +1401,16 @@
         body: JSON.stringify({ root: 'out', rel }),
       });
       toast(`已移入回收站：${it.file}`, 'ok');
-      state.previewItems.splice(idx, 1);
+      const currentIdx = state.previewItems.findIndex((item) => item.batch === it.batch && item.file === it.file);
+      if (currentIdx < 0) return;
+      state.previewItems.splice(currentIdx, 1);
       state.runImages = state.runImages.filter((x) => !(x.batch === it.batch && x.file === it.file));
       renderImages(state.previewItems);
       if (!state.previewItems.length) {
         $('lightbox').hidden = true;
         state.lbIndex = -1;
       } else {
-        openLightboxByIndex(Math.min(idx, state.previewItems.length - 1));
+        openLightboxByIndex(Math.min(currentIdx, state.previewItems.length - 1));
       }
     } catch (err) {
       toast(`删除失败：${err.message}`, 'error');
@@ -1688,7 +1696,7 @@
       renderChars();
       renderFavView();
       updateCommandAndEta();
-      window.BlockWorkshop?.onCharsChanged?.();
+      window.StudioBlocks?.refreshPreview?.();
       toast(`已随机打乱并全选当前 ${keys.length} 个角色（轮流平均出图）`, 'ok');
     };
 

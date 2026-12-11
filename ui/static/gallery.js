@@ -19,6 +19,9 @@
     lbIndex: -1,
   };
 
+  let facetsReqSeq = 0;
+  let itemsReqSeq = 0;
+
   const $ = (id) => document.getElementById(id);
 
   function escHtml(s) {
@@ -46,8 +49,11 @@
   }
 
   async function loadFacets(force = false) {
-    const qs = new URLSearchParams({ root: state.root, refresh: force ? '1' : '0' });
+    const reqSeq = ++facetsReqSeq;
+    const root = state.root;
+    const qs = new URLSearchParams({ root, refresh: force ? '1' : '0' });
     const data = await api(`/api/gallery/folders?${qs}`);
+    if (reqSeq !== facetsReqSeq || root !== state.root) return;
     state.favTotal = data.fav_total || 0;
     state.hasMark = Boolean(data.has_mark);
     updateJumpMarkBtn();
@@ -90,6 +96,7 @@
   }
 
   async function loadItems(force = false) {
+    const reqSeq = ++itemsReqSeq;
     const qs = new URLSearchParams({
       root: state.root,
       folder: state.folder,
@@ -107,14 +114,17 @@
 
     try {
       const data = await api(`/api/gallery/items?${qs}`);
+      if (reqSeq !== itemsReqSeq) return;
       state.items = data.items || [];
+      state.items.forEach((item) => { item.is_marked = Boolean(item.is_mark ?? item.is_marked); });
       state.total = data.total || 0;
       state.page = data.page || 1;
       state.pages = data.pages || 1;
-      state.hasMark = Boolean(data.has_mark);
+      if (typeof data.has_mark === 'boolean') state.hasMark = data.has_mark;
       updateJumpMarkBtn();
       renderGrid();
     } catch (err) {
+      if (reqSeq !== itemsReqSeq) return;
       grid.innerHTML = `<div class="g-empty">加载失败：${escHtml(err.message)}</div>`;
     }
   }
@@ -219,7 +229,7 @@
       await api('/api/gallery/mark', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ root: it.root, rel: it.rel, mark: next }),
+        body: JSON.stringify(next ? { root: it.root, rel: it.rel } : { root: it.root, rel: it.rel, clear: true }),
       });
       state.items.forEach((x, i) => {
         x.is_marked = next && i === idx;
@@ -256,12 +266,14 @@
     });
     try {
       const res = await api(`/api/gallery/mark_loc?${qs}`);
-      if (!res.has_mark) {
-        toast('当前目录还没设置标记，点卡片右上角 🔖 或大图点「标记位置」即可记录', 'info');
-        return;
-      }
       if (!res.found) {
-        toast('上次标记的图片已不在当前目录中（可能已删除或移至另一目录）', 'error');
+        if (res.reason === 'empty') {
+          state.hasMark = false;
+          updateJumpMarkBtn();
+          toast('当前目录还没设置标记，点卡片右上角 🔖 或大图点「标记位置」即可记录', 'info');
+        } else {
+          toast('上次标记的图片已不在当前目录中（可能已删除或移至另一目录）', 'error');
+        }
         return;
       }
       if (res.cleared_filters) {
@@ -360,7 +372,7 @@
           </div>
           <div class="meta-cell"><div class="meta-cell-k">CFG / Steps</div><div class="meta-cell-v">${escHtml(p.cfg ?? '-')} / ${escHtml(p.steps ?? '-')}</div></div>
           <div class="meta-cell"><div class="meta-cell-k">采样器</div><div class="meta-cell-v">${escHtml(p.sampler ?? '-')} / ${escHtml(p.scheduler ?? '-')}</div></div>
-          <div class="meta-cell"><div class="meta-cell-k">Hires Fix</div><div class="meta-cell-v">${p.hires ? `开启 (${p.hires_denoise})` : '关闭'}</div></div>
+          <div class="meta-cell"><div class="meta-cell-k">Hires Fix</div><div class="meta-cell-v">${p.hires ? `开启 (${escHtml(String(p.hires_denoise ?? '-'))})` : '关闭'}</div></div>
         </div>
         <div>
           <div class="slider-label-row" style="margin-bottom:4px">
@@ -525,14 +537,16 @@
         body: JSON.stringify({ root: it.root, rel: it.rel }),
       });
       toast(`已移入回收站：${it.name}`, 'ok');
-      state.items.splice(idx, 1);
+      const currentIdx = state.items.findIndex((item) => item.rel === it.rel);
+      if (currentIdx < 0) return;
+      state.items.splice(currentIdx, 1);
       state.total = Math.max(0, state.total - 1);
       renderGrid();
       if (!state.items.length) {
         $('gLightbox').hidden = true;
         state.lbIndex = -1;
       } else {
-        openLightbox(Math.min(idx, state.items.length - 1));
+        openLightbox(Math.min(currentIdx, state.items.length - 1));
       }
     } catch (err) {
       toast(`删除失败：${err.message}`, 'error');

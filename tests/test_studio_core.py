@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -33,10 +34,10 @@ from studio.config import ConfigManager
 from studio.engine import BatchEngine, build_workflow, plan_jobs
 from studio.paths import get_default_blocks_path
 from studio.presets import PresetStore
-from ui.server import create_app_server, is_allowed_client
+from ui.server import create_app_server, extract_png_metadata, is_allowed_client
 
 
-def _http(url: str, data: dict | None = None) -> tuple[int, dict]:
+def _http(url: str, data: dict | None = None, *, origin: str | None = None) -> tuple[int, dict]:
     if data is None:
         req = urllib.request.Request(url, method="GET")
     else:
@@ -46,6 +47,8 @@ def _http(url: str, data: dict | None = None) -> tuple[int, dict]:
             method="POST",
             headers={"Content-Type": "application/json"},
         )
+    if origin is not None:
+        req.add_header("Origin", origin)
     try:
         with urllib.request.urlopen(req, timeout=8) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
@@ -53,6 +56,20 @@ def _http(url: str, data: dict | None = None) -> tuple[int, dict]:
     except urllib.error.HTTPError as err:
         raw = err.read().decode("utf-8", errors="replace")
         return err.code, (json.loads(raw) if raw.strip().startswith("{") else {"raw": raw})
+
+
+def _make_png_with_prompt(workflow: dict) -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(kind + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
+
+    return b"".join((
+        b"\x89PNG\r\n\x1a\n",
+        chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)),
+        chunk(b"tEXt", b"prompt\x00" + json.dumps(workflow).encode("utf-8")),
+        chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00")),
+        chunk(b"IEND", b""),
+    ))
 
 
 class TestStudioCore(unittest.TestCase):
@@ -671,17 +688,6 @@ class TestStudioCore(unittest.TestCase):
         self.assertLessEqual(info["total_str"], 2.201)
 
     def test_http_one_click_refine_from_png_metadata(self) -> None:
-        def _make_png_with_prompt(wf_dict: dict) -> bytes:
-            def _chunk(ctype: bytes, data: bytes) -> bytes:
-                crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
-                return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
-
-            sig = b"\x89PNG\r\n\x1a\n"
-            ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
-            idat = zlib.compress(b"\x00\x00\x00\x00")
-            text_payload = b"prompt\x00" + json.dumps(wf_dict).encode("utf-8")
-            return sig + _chunk(b"IHDR", ihdr) + _chunk(b"tEXt", text_payload) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
-
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
             out_dir = tdp / "out"
@@ -795,6 +801,151 @@ class TestStudioCore(unittest.TestCase):
         self.assertEqual(rwf["30"]["inputs"]["height"], 1824)
         self.assertEqual(rwf["31"]["inputs"]["denoise"], 0.45)
         self.assertEqual(rwf["31"]["inputs"]["steps"], 28)
+
+    def test_block_pack_export_delete_path_traversal_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            store = BlockStore(root / "packs")
+            outside = root / "evil.json"
+            outside.write_text('{"pack_id": "evil"}', encoding="utf-8")
+            for pack_id in ("../evil", r"..\evil", str(outside.with_suffix(""))):
+                for operation in (store.export_pack, store.delete_pack):
+                    with self.subTest(pack_id=pack_id, operation=operation.__name__):
+                        with self.assertRaises(ValueError):
+                            operation(pack_id)
+            self.assertEqual(json.loads(outside.read_text(encoding="utf-8")), {"pack_id": "evil"})
+
+            store.upsert_custom_block(
+                {"id": "custom_light", "slot": "lighting", "label": "Soft light", "pos": "soft light"},
+            )
+            filename, pack = store.export_pack("_custom")
+            self.assertEqual((filename, pack["pack_id"]), ("_custom.json", "_custom"))
+            self.assertTrue(store.delete_pack("_custom")["ok"])
+            with self.assertRaises(FileNotFoundError):
+                store.export_pack("_custom")
+
+            with self.assertRaises(ValueError):
+                store.delete_pack("core_sfw")
+            filename, pack = store.export_pack("core_sfw")
+            self.assertEqual((filename, pack["pack_id"]), ("core_sfw.json", "core_sfw"))
+
+    def test_png_metadata_hires_denoise_xss_sanitized(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            image = Path(td) / "sample.png"
+            for value, expected in (('"><img src=x onerror=alert(1)>', None), (0.45, 0.45)):
+                with self.subTest(denoise=value):
+                    image.write_bytes(_make_png_with_prompt({"31": {"inputs": {"denoise": value}}}))
+                    parsed = extract_png_metadata(image)["parsed"]
+                    self.assertTrue(parsed["hires"])
+                    self.assertEqual(parsed["hires_denoise"], expected)
+
+    def test_bipolar_negative_lora_saved_to_theme_and_planned(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            config = ConfigManager(root / "config.json")
+            store = PresetStore(config, root / "presets.json")
+            sliders = {
+                "action_lora": "detail_slider_il.safetensors",
+                "action_str": -0.8,
+                "extra_lora": "lighting_slider_il.safetensors",
+                "extra_str": -0.4,
+            }
+            store.upsert_theme({"key": "slider_portrait", "pos": "portrait", **sliders})
+            raw = store.get_raw(refresh=True)
+            theme = raw["themes"]["slider_portrait"]
+            self.assertEqual({key: theme[key] for key in sliders}, sliders)
+
+            jobs, _ = plan_jobs(
+                {"theme_mode": "pick", "chars": ["base_model"], "themes": ["slider_portrait"], "count": 1},
+                raw,
+                config.get(),
+                rng=random.Random(1),
+            )
+            self.assertEqual(len(jobs), 1)
+            self.assertEqual(jobs[0]["theme"], "slider_portrait")
+            self.assertEqual(jobs[0]["slots"], [
+                {"name": sliders["action_lora"], "str": -0.8},
+                {"name": sliders["extra_lora"], "str": -0.4},
+            ])
+
+    def test_workflow_templates_contain_no_private_lora_names(self) -> None:
+        old_names = (
+            "breastfeeding_action_il",
+            "breast_slider_il",
+            "certified_breeder_tattoo_il",
+            "furina_3in1_il_v30",
+            "tattoo_ext_il",
+        )
+        templates = sorted((ROOT / "workflows").glob("txt2img_*lora_api.json"))
+        self.assertTrue(templates)
+        for path in templates:
+            with self.subTest(template=path.name):
+                workflow = json.loads(path.read_text(encoding="utf-8"))
+                self.assertIsInstance(workflow, dict)
+                text = json.dumps(workflow).casefold()
+                self.assertEqual([name for name in old_names if name in text], [])
+
+    def test_http_origin_check_and_bookmark_compat(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            out_dir = root / "out"
+            out_dir.mkdir()
+            image = out_dir / "sample.png"
+            image.write_bytes(_make_png_with_prompt({}))
+            httpd, _, ctx = create_app_server(host="127.0.0.1", port=0, data_root=root / "data")
+            with httpd:
+                ctx["config"].update({"output_dir": str(out_dir)})
+                base = f"http://127.0.0.1:{httpd.server_port}"
+                worker = threading.Thread(target=httpd.serve_forever, daemon=True)
+                worker.start()
+                try:
+                    mark_url = f"{base}/api/gallery/mark"
+                    items_url = f"{base}/api/gallery/items?root=out"
+                    bookmark = {"root": "out", "rel": image.name}
+                    status, response = _http(mark_url, bookmark, origin="https://evil.example")
+                    self.assertEqual(status, 403, response)
+                    status, items = _http(items_url)
+                    self.assertEqual(status, 200, items)
+                    self.assertIs(items["has_mark"], False)
+
+                    for clear_fields in ({"clear": True}, {"mark": False}):
+                        with self.subTest(clear_fields=clear_fields):
+                            status, response = _http(mark_url, bookmark, origin=base)
+                            self.assertEqual(status, 200, response)
+                            status, items = _http(items_url)
+                            self.assertEqual(status, 200, items)
+                            self.assertIs(items["has_mark"], True)
+
+                            status, response = _http(mark_url, {**bookmark, **clear_fields}, origin=base)
+                            self.assertEqual(status, 200, response)
+                            self.assertIs(response["cleared"], True)
+                            status, items = _http(items_url)
+                            self.assertEqual(status, 200, items)
+                            self.assertIs(items["has_mark"], False)
+                finally:
+                    httpd.shutdown()
+                    worker.join()
+
+    def test_refine_missing_source_image_reports_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "missing.png"
+            engine = BatchEngine("http://127.0.0.1:8188")
+            with (
+                patch.object(engine, "_upload_image", side_effect=AssertionError("Unexpected upload")) as upload,
+                patch.object(engine, "_submit", side_effect=AssertionError("Unexpected submission")) as submit,
+            ):
+                result = engine.run_batch(
+                    {"theme_mode": "refine", "refine_job": {"prompt": "portrait", "refine_image": str(source)}},
+                    presets_raw={},
+                    cfg={"default_checkpoint": "base.safetensors"},
+                    output_root=root / "out",
+                    stop_event=threading.Event(),
+                )
+            self.assertGreaterEqual(result["failed"], 1)
+            self.assertEqual(result["done"], 0)
+            upload.assert_not_called()
+            submit.assert_not_called()
 
 
 if __name__ == "__main__":

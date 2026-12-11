@@ -110,6 +110,26 @@ def is_allowed_client(ip: str, prefixes: list[str] | tuple[str, ...]) -> bool:
     return any(raw.startswith(p) for p in prefixes if p)
 
 
+def _is_same_origin(origin_header: str, host_header: str) -> bool:
+    try:
+        origin = urllib.parse.urlsplit(origin_header)
+        if origin.scheme not in ("http", "https"):
+            return False
+        host = urllib.parse.urlsplit(f"{origin.scheme}://{host_header}")
+        for url in (origin, host):
+            if not url.hostname or url.username is not None or url.path or url.query or url.fragment:
+                return False
+        default_port = 443 if origin.scheme == "https" else 80
+        origin_port = origin.port if origin.port is not None else default_port
+        host_port = host.port if host.port is not None else default_port
+    except ValueError:
+        return False
+    local_aliases = {"localhost", "127.0.0.1"}
+    return origin_port == host_port and (
+        origin.hostname == host.hostname or {origin.hostname, host.hostname} == local_aliases
+    )
+
+
 def get_network_urls(port: int, prefixes: list[str]) -> list[dict[str, str]]:
     """Return localhost + detected LAN/private-tunnel IPv4 URLs matching whitelist."""
     urls: list[dict[str, str]] = [
@@ -214,6 +234,13 @@ def extract_png_metadata(path: Path) -> dict[str, Any]:
                 n31 = wf.get("31", {}).get("inputs", {})
                 n5 = wf.get("5", {}).get("inputs", {})
                 n28 = wf.get("28", {}).get("inputs", {})
+                hires_denoise = None
+                try:
+                    denoise = float(n31.get("denoise"))
+                    if math.isfinite(denoise) and 0.0 <= denoise <= 1.0:
+                        hires_denoise = denoise
+                except (TypeError, ValueError, OverflowError):
+                    pass
                 loras = []
                 for lid in ("20", "21", "22", "23", "24"):
                     if lid in wf and isinstance(wf[lid], dict):
@@ -236,7 +263,7 @@ def extract_png_metadata(path: Path) -> dict[str, Any]:
                     "width": n5.get("width"),
                     "height": n5.get("height"),
                     "hires": bool(n31),
-                    "hires_denoise": n31.get("denoise") if n31 else None,
+                    "hires_denoise": hires_denoise,
                     "fast_draft": bool(n28 and n28.get("lora_name")),
                     "fast_draft_lora": n28.get("lora_name") if n28 else None,
                     "loras": loras,
@@ -397,6 +424,7 @@ class JobRunner:
         self.refs_root = refs_root
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._stopping = False
         self._refine_queue: list[dict[str, Any]] = []
         self._state: dict[str, Any] = {
             "running": False,
@@ -420,27 +448,17 @@ class JobRunner:
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
-            return {
-                "running": self._state["running"],
-                "mode": self._state["mode"],
-                "stop_mode": self._state["stop_mode"],
-                "stop_time": self._state["stop_time"],
-                "stop_at": self._state["stop_at"],
-                "started_at": self._state["started_at"],
-                "finished_at": self._state["finished_at"],
-                "exit_code": self._state["exit_code"],
-                "total": self._state["total"],
-                "done": self._state["done"],
-                "batch_dir": self._state["batch_dir"],
-                "batch_name": self._state["batch_name"],
-                "command_preview": self._state["command_preview"],
-                "logs": list(self._state["logs"][-200:]),
-                "images": list(self._state["images"]),
-                "dry_jobs": list(self._state["dry_jobs"]),
-                "error": self._state["error"],
-                "queue_len": len(self._refine_queue),
-                "queue_items": [q["file"] for q in self._refine_queue],
-            }
+            return self._snapshot_unlocked()
+
+    def _snapshot_unlocked(self) -> dict[str, Any]:
+        return {
+            **self._state,
+            "logs": list(self._state["logs"][-200:]),
+            "images": list(self._state["images"]),
+            "dry_jobs": list(self._state["dry_jobs"]),
+            "queue_len": len(self._refine_queue),
+            "queue_items": [q["file"] for q in self._refine_queue],
+        }
 
     def validate_and_build(self, payload: dict[str, Any]) -> tuple[dict[str, Any], str, dict[str, Any]]:
         meta = self.preset_store.get()
@@ -663,7 +681,7 @@ class JobRunner:
         args_obj, preview, run_meta = self.validate_and_build(payload)
 
         with self._lock:
-            if self._state["running"]:
+            if self._stopping or self._state["running"]:
                 raise RuntimeError("当前已有正在运行的出图任务（单卡独占保护），请等待结束或先中断当前任务")
 
             if not args_obj["dry_run"]:
@@ -820,6 +838,8 @@ class JobRunner:
         queued = False
         queue_pos = 0
         with self._lock:
+            if self._stopping or (self._state["running"] and self._stop_event.is_set()):
+                raise RuntimeError("当前任务正在中断，请等待结束后再发起精修")
             if self._state["running"] and not dry_run:
                 self._refine_queue.append(
                     {
@@ -881,19 +901,25 @@ class JobRunner:
         }
 
     def stop(self) -> dict[str, Any]:
-        dropped_q = 0
         with self._lock:
-            dropped_q = len(self._refine_queue)
-            self._refine_queue.clear()
+            if self._stopping or (self._state["running"] and self._stop_event.is_set()):
+                return {"ok": True, "message": "已发送中断信号"}
             if not self._state["running"]:
                 return {"ok": True, "message": "当前没有运行中的任务"}
+            dropped_q = len(self._refine_queue)
+            self._refine_queue.clear()
             is_gen = self._state["mode"] == "generate"
+            self._stopping = True
             self._stop_event.set()
 
-        if is_gen:
-            self.comfy.interrupt()
         q_note = f"（已同步清空待跑精修队列 {dropped_q} 张）" if dropped_q > 0 else ""
-        self._append_log("warn", f"已收到手动中断指令，正在停止任务并中断 ComfyUI 当前采样...{q_note}")
+        try:
+            self._append_log("warn", f"已收到手动中断指令，正在停止任务并中断 ComfyUI 当前采样...{q_note}")
+            if is_gen:
+                self.comfy.interrupt()
+        finally:
+            with self._lock:
+                self._stopping = False
         return {"ok": True, "message": f"已发送中断信号{q_note}"}
 
     def _append_log(self, level: str, text: str) -> None:
@@ -921,11 +947,6 @@ class JobRunner:
             }
 
     def _run_worker(self, args_obj: dict[str, Any], stop_at: float | None) -> None:
-        cfg = self.config.get()
-        presets_raw = self.preset_store.get_raw()
-        out_root = self.config.output_path()
-        engine = BatchEngine(str(cfg.get("comfy_url") or "http://127.0.0.1:8188"))
-
         def on_batch_created(bdir: Path) -> None:
             with self._lock:
                 self._state["batch_dir"] = str(bdir)
@@ -953,77 +974,85 @@ class JobRunner:
             if img_item:
                 self.hub.broadcast("image", img_item)
 
-        try:
-            res = engine.run_batch(
-                args_obj=args_obj,
-                presets_raw=presets_raw,
-                cfg=cfg,
-                output_root=out_root,
-                stop_event=self._stop_event,
-                stop_at=stop_at,
-                block_catalog=self.block_store.get_catalog(),
-                on_log=self._append_log,
-                on_batch_created=on_batch_created,
-                on_progress=on_progress,
-                on_image=on_image,
-            )
-            next_job: dict[str, Any] | None = None
-            rem_q = 0
-            with self._lock:
-                self._state["dry_jobs"] = res.get("dry_jobs") or []
-                if (not self._stop_event.is_set()) and self._refine_queue:
-                    next_job = self._refine_queue.pop(0)
-                    rem_q = len(self._refine_queue)
-                    self._state["running"] = True
-                    self._state["mode"] = "generate"
-                    self._state["stop_mode"] = "count"
-                    self._state["stop_time"] = ""
-                    self._state["stop_at"] = None
-                    self._state["started_at"] = time.time()
-                    self._state["finished_at"] = None
-                    self._state["exit_code"] = None
-                    self._state["total"] = 1
-                    self._state["done"] = 0
-                    self._state["command_preview"] = next_job["preview"]
-                    self._state["error"] = ""
-                else:
-                    self._state["running"] = False
-                    self._state["finished_at"] = time.time()
-                    self._state["exit_code"] = 0 if not self._stop_event.is_set() else 130
-                    if self._stop_event.is_set():
-                        self._state["error"] = "任务已手动中断"
-            if next_job is not None:
-                rem_note = f"（队列剩余 {rem_q} 张）" if rem_q > 0 else "（队列最后 1 张）"
-                self._append_log("cmd", f"▶ 自动续跑精修队列{rem_note}：$ {next_job['preview']}")
-                self.hub.broadcast("state", self.snapshot())
-                threading.Thread(target=self._run_worker, args=(next_job["args_obj"], None), daemon=True).start()
-            else:
-                self.hub.broadcast("done", self.snapshot())
-        except Exception as exc:
-            self._append_log("error", f"执行异常: {exc}")
-            next_job_err: dict[str, Any] | None = None
-            rem_q_err = 0
-            with self._lock:
-                if (not self._stop_event.is_set()) and self._refine_queue:
-                    next_job_err = self._refine_queue.pop(0)
-                    rem_q_err = len(self._refine_queue)
-                    self._state["running"] = True
-                    self._state["started_at"] = time.time()
-                    self._state["total"] = 1
-                    self._state["done"] = 0
-                    self._state["command_preview"] = next_job_err["preview"]
-                    self._state["error"] = ""
-                else:
-                    self._state["running"] = False
-                    self._state["finished_at"] = time.time()
-                    self._state["exit_code"] = -1
-                    self._state["error"] = str(exc)
-            if next_job_err is not None:
-                self._append_log("cmd", f"▶ 跳过异常任务，继续跑精修队列（剩余 {rem_q_err} 张）：$ {next_job_err['preview']}")
-                self.hub.broadcast("state", self.snapshot())
-                threading.Thread(target=self._run_worker, args=(next_job_err["args_obj"], None), daemon=True).start()
-            else:
-                self.hub.broadcast("done", self.snapshot())
+        while True:
+            dry_jobs = []
+            exit_code = 0
+            error = ""
+            try:
+                if not self._stop_event.is_set():
+                    cfg = self.config.get()
+                    presets_raw = self.preset_store.get_raw()
+                    out_root = self.config.output_path()
+                    engine = BatchEngine(str(cfg.get("comfy_url") or "http://127.0.0.1:8188"))
+                    res = engine.run_batch(
+                        args_obj=args_obj,
+                        presets_raw=presets_raw,
+                        cfg=cfg,
+                        output_root=out_root,
+                        stop_event=self._stop_event,
+                        stop_at=stop_at,
+                        block_catalog=self.block_store.get_catalog(),
+                        on_log=self._append_log,
+                        on_batch_created=on_batch_created,
+                        on_progress=on_progress,
+                        on_image=on_image,
+                    )
+                    dry_jobs = res.get("dry_jobs") or []
+                    with self._lock:
+                        self._state["done"] = res["done"]
+                        self._state["total"] = res["total"]
+                    if res["done"] == 0 and res.get("failed", 0) > 0:
+                        exit_code = 1
+                        error = "所有已执行作业均失败"
+            except Exception as exc:
+                exit_code = 1
+                error = str(exc)
+                self._append_log("error", f"执行异常: {exc}")
+            finally:
+                with self._lock:
+                    stopped = self._stop_event.is_set()
+                    if stopped and exit_code == 0:
+                        exit_code = 130
+                        error = "任务已手动中断"
+                    self._state.update(
+                        running=False,
+                        finished_at=time.time(),
+                        exit_code=exit_code,
+                        dry_jobs=dry_jobs,
+                        error=error,
+                    )
+                    next_job = None
+                    if not stopped and self._refine_queue:
+                        next_job = self._refine_queue.pop(0)
+                    if next_job is None or exit_code != 0:
+                        self.hub.broadcast("done", self._snapshot_unlocked())
+                    if next_job is not None:
+                        rem_q = len(self._refine_queue)
+                        self._state.update(
+                            running=True,
+                            mode="generate",
+                            stop_mode="count",
+                            stop_time="",
+                            stop_at=None,
+                            started_at=time.time(),
+                            finished_at=None,
+                            exit_code=None,
+                            total=1,
+                            done=0,
+                            batch_dir="",
+                            batch_name="",
+                            command_preview=next_job["preview"],
+                            images=[],
+                            dry_jobs=[],
+                            error="",
+                        )
+                        self.hub.broadcast("state", self._snapshot_unlocked())
+
+            if next_job is None:
+                break
+            self._append_log("cmd", f"▶ 自动续跑精修队列（剩余 {rem_q} 张）：$ {next_job['preview']}")
+            args_obj = next_job["args_obj"]
+            stop_at = None
 
 
 class _SHFILEOPSTRUCTW(ctypes.Structure):
@@ -1039,10 +1068,18 @@ class _SHFILEOPSTRUCTW(ctypes.Structure):
     ]
 
 
+class RecycleBinUnavailableError(RuntimeError):
+    pass
+
+
 def send_to_recycle_bin(target: Path) -> None:
-    """Move a file to the Windows Recycle Bin (recoverable)."""
+    """Move a file to the platform's recoverable trash."""
     if sys.platform != "win32":
-        target.unlink()
+        try:
+            from send2trash import send2trash
+        except ImportError as exc:
+            raise RecycleBinUnavailableError("非 Windows 系统需安装 send2trash 才支持回收站") from exc
+        send2trash(str(target))
         return
     FO_DELETE = 3
     FOF_SILENT = 0x0004
@@ -1218,13 +1255,12 @@ class GalleryManager:
         raise ValueError(f"不支持的图库目录: {root_key}")
 
     def resolve_item(self, root_key: str, rel_path: str) -> Path:
-        base = self._root_path(root_key).resolve()
+        base = self._root_path(root_key)
         clean_rel = (rel_path or "").replace("\\", "/").lstrip("/")
         if not clean_rel or ".." in clean_rel.split("/"):
             raise ValueError("非法图片相对路径")
-        target = (base / clean_rel).resolve()
         try:
-            target.relative_to(base)
+            target = _resolve_within(base, clean_rel)
         except ValueError as exc:
             raise ValueError("路径越界拒绝访问") from exc
         if not target.is_file() or target.suffix.lower() not in IMAGE_EXTS:
@@ -1477,12 +1513,14 @@ class GalleryManager:
                     "meta_url": f"/api/gallery/meta?root={root_key}&rel={q_rel}",
                 }
             )
+        mark_rel = next((it["rel"] for it in items if it["fav_key"] in mark_set), "") if mark_set else ""
         return {
             "root": root_key,
             "total": total,
             "page": page,
             "pages": pages,
             "page_size": page_size,
+            "has_mark": bool(mark_rel),
             "items": out,
         }
 
@@ -1603,12 +1641,22 @@ def _list_recent_batches(out_root: Path, limit: int = 24) -> list[dict[str, Any]
     return result
 
 
+def _resolve_within(base: Path, name: str) -> Path:
+    base = base.resolve()
+    target = (base / name).resolve()
+    target.relative_to(base)
+    return target
+
+
 def _resolve_batch_dir(out_root: Path, batch_name: str) -> Path:
     clean = Path(batch_name).name
     if not clean or clean != batch_name or ".." in batch_name:
         raise ValueError("非法批次目录名")
-    target = (out_root / clean).resolve()
-    if not str(target).startswith(str(out_root.resolve())) or not target.is_dir():
+    try:
+        target = _resolve_within(out_root, clean)
+    except ValueError as exc:
+        raise FileNotFoundError("批次目录不存在") from exc
+    if not target.is_dir():
         raise FileNotFoundError("批次目录不存在")
     return target
 
@@ -1769,8 +1817,9 @@ def make_handler(
                     if ".." in rel:
                         self._send_json(403, {"error": "Forbidden"})
                         return
-                    target = (static_root / rel).resolve()
-                    if not str(target).startswith(str(static_root.resolve())):
+                    try:
+                        target = _resolve_within(static_root, rel)
+                    except ValueError:
                         self._send_json(403, {"error": "Forbidden"})
                         return
                     self._send_file(target)
@@ -1864,8 +1913,12 @@ def make_handler(
                     src = qs.get("src", ["uploads"])[0]
                     name = Path(qs.get("name", [""])[0]).name
                     base = refs_root if src == "refs" else upload_root
-                    cand = (base / name).resolve()
-                    if not name or not str(cand).startswith(str(base.resolve())) or cand.suffix.lower() not in IMAGE_EXTS:
+                    try:
+                        cand = _resolve_within(base, name)
+                    except ValueError:
+                        self._send_json(404, {"error": "Not found"})
+                        return
+                    if not name or cand.suffix.lower() not in IMAGE_EXTS:
                         self._send_json(404, {"error": "Not found"})
                         return
                     self._send_file(cand, cache="public, max-age=300")
@@ -1884,8 +1937,12 @@ def make_handler(
                     bname = qs.get("batch", [""])[0]
                     fname = Path(qs.get("file", [""])[0]).name
                     bdir = _resolve_batch_dir(config.output_path(), bname)
-                    cand = (bdir / fname).resolve()
-                    if not fname or not str(cand).startswith(str(bdir)) or cand.suffix.lower() not in IMAGE_EXTS:
+                    try:
+                        cand = _resolve_within(bdir, fname)
+                    except ValueError:
+                        self._send_json(404, {"error": "Not found"})
+                        return
+                    if not fname or cand.suffix.lower() not in IMAGE_EXTS:
                         self._send_json(404, {"error": "Not found"})
                         return
                     self._send_file(cand, cache="public, max-age=3600")
@@ -1895,8 +1952,12 @@ def make_handler(
                     bname = qs.get("batch", [""])[0]
                     fname = Path(qs.get("file", [""])[0]).name
                     bdir = _resolve_batch_dir(config.output_path(), bname)
-                    cand = (bdir / fname).resolve()
-                    if not fname or not str(cand).startswith(str(bdir)) or not cand.is_file():
+                    try:
+                        cand = _resolve_within(bdir, fname)
+                    except ValueError:
+                        self._send_json(404, {"error": "Not found"})
+                        return
+                    if not fname or not cand.is_file():
                         self._send_json(404, {"error": "Not found"})
                         return
                     meta_out = extract_png_metadata(cand)
@@ -2013,11 +2074,20 @@ def make_handler(
         def do_POST(self) -> None:
             if not self._check_access():
                 return
+            origin = self.headers.get("Origin")
+            if origin is not None and not _is_same_origin(origin, self.headers.get("Host", "")):
+                self._send_json(403, {"error": "禁止跨站请求（Origin 与 Host 不一致）"})
+                return
+            is_local = self.client_address[0] in ("127.0.0.1", "::1")
             path = urllib.parse.urlparse(self.path).path
 
             try:
                 if path == "/api/config":
                     payload = self._read_json_body()
+                    host_fields = {"comfy_start_cmd", "output_dir", "archive_dir", "allow_ip_prefixes"}
+                    if not is_local and host_fields.intersection(payload):
+                        self._send_json(403, {"error": "仅允许本机修改宿主机路径与启动命令"})
+                        return
                     updated = config.update(payload)
                     gallery.invalidate()
                     self._send_json(200, {"ok": True, "config": updated})
@@ -2160,6 +2230,9 @@ def make_handler(
                     return
 
                 if path == "/api/comfy/start":
+                    if not is_local:
+                        self._send_json(403, {"error": "仅允许本机启动 ComfyUI"})
+                        return
                     self._send_json(200, comfy.start())
                     return
 
@@ -2186,7 +2259,7 @@ def make_handler(
                         gallery.set_mark(
                             str(payload.get("root") or "out"),
                             str(payload.get("rel") or ""),
-                            clear=bool(payload.get("clear", False)),
+                            clear=bool(payload.get("clear", False)) or payload.get("mark") is False,
                         ),
                     )
                     return
@@ -2273,6 +2346,8 @@ def make_handler(
                 self._send_json(404, {"error": f"Unknown route: {path}"})
             except ValueError as exc:
                 self._send_json(400, {"error": str(exc)})
+            except RecycleBinUnavailableError as exc:
+                self._send_json(501, {"error": str(exc)})
             except RuntimeError as exc:
                 self._send_json(409, {"error": str(exc)})
             except Exception as exc:

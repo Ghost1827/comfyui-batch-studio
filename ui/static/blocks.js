@@ -435,7 +435,7 @@
   }
 
   function enableBlindboxMode() {
-    const targetSlots = ['framing', 'pose', 'outfit', 'scene', 'lighting', 'expression', 'props'];
+    const targetSlots = ['framing', 'pose', 'outfit', 'scene', 'lighting', 'expression', 'style', 'props'];
     const blocks = bState.catalog.blocks || [];
     const activeSlots = targetSlots.filter((sk) => blocks.some((b) => b.slot === sk));
     if (!activeSlots.length) {

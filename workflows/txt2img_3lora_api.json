@@ -21,7 +21,7 @@
   "20": {
     "class_type": "LoraLoader",
     "inputs": {
-      "lora_name": "furina_3in1_il_v30.safetensors",
+      "lora_name": "character_lora.safetensors",
       "strength_model": 0.9,
       "strength_clip": 0.9,
       "model": ["4", 0],
@@ -31,7 +31,7 @@
   "21": {
     "class_type": "LoraLoader",
     "inputs": {
-      "lora_name": "breast_slider_il.safetensors",
+      "lora_name": "slider_lora.safetensors",
       "strength_model": 1.4,
       "strength_clip": 1.4,
       "model": ["20", 0],
@@ -41,7 +41,7 @@
   "22": {
     "class_type": "LoraLoader",
     "inputs": {
-      "lora_name": "breastfeeding_action_il.safetensors",
+      "lora_name": "action_lora.safetensors",
       "strength_model": 0.3,
       "strength_clip": 0.3,
       "model": ["21", 0],

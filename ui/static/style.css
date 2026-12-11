@@ -2690,8 +2690,11 @@ input[type='range'] {
 
 html.privacy-mode .img-card,
 html.privacy-mode .g-card-thumb,
+html.privacy-mode .g-thumb-btn,
 html.privacy-mode .ref-item,
 html.privacy-mode .cn-preview,
+html.privacy-mode .upload-preview,
+html.privacy-mode .ref-thumb-btn,
 html.privacy-mode .lightbox-img-wrap {
   position: relative;
   overflow: hidden;
@@ -2699,9 +2702,12 @@ html.privacy-mode .lightbox-img-wrap {
 
 html.privacy-mode .img-card img,
 html.privacy-mode .g-card-thumb img,
+html.privacy-mode .g-thumb-btn img,
 html.privacy-mode .g-card img,
 html.privacy-mode .ref-item img,
 html.privacy-mode .cn-preview img,
+html.privacy-mode .upload-preview img,
+html.privacy-mode .ref-thumb-btn img,
 html.privacy-mode #lightboxImg,
 html.privacy-mode #gLbImg {
   filter: blur(42px) brightness(0.14) saturate(0.15) !important;
@@ -2711,6 +2717,7 @@ html.privacy-mode #gLbImg {
 
 html.privacy-mode .img-card::after,
 html.privacy-mode .g-card-thumb::after,
+html.privacy-mode .g-thumb-btn::after,
 html.privacy-mode .lightbox-img-wrap::after {
   content: '🕶️ 隐私遮罩';
   position: absolute;

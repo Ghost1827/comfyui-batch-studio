@@ -148,7 +148,7 @@
   "22": {
     "class_type": "LoraLoader",
     "inputs": {
-      "lora_name": "certified_breeder_tattoo_il.safetensors",
+      "lora_name": "style_lora.safetensors",
       "strength_model": 0.8,
       "strength_clip": 0.8,
       "model": [
@@ -164,7 +164,7 @@
   "23": {
     "class_type": "LoraLoader",
     "inputs": {
-      "lora_name": "tattoo_ext_il.safetensors",
+      "lora_name": "detail_lora.safetensors",
       "strength_model": 0.7,
       "strength_clip": 0.7,
       "model": [

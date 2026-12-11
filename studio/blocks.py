@@ -1043,32 +1043,42 @@ class BlockStore:
             self._cache = None
         return {"ok": True, "pack_id": pid, "enabled": enabled, "catalog": self.get_public_payload(refresh=True)}
 
+    def _pack_paths(self, pack_id: str) -> tuple[Path, Path]:
+        if not isinstance(pack_id, str) or (pack_id != CUSTOM_PACK_ID and not PACK_ID_RE.fullmatch(pack_id)):
+            raise ValueError("非法积木包 ID")
+        base = self.packs_dir.resolve()
+        target = base / f"{pack_id}.json"
+        resolved = target.resolve()
+        try:
+            resolved.relative_to(base)
+        except ValueError as exc:
+            raise ValueError("积木包路径越界") from exc
+        return target, resolved
+
     def delete_pack(self, pack_id: str) -> dict[str, Any]:
-        pid = (pack_id or "").strip()
-        if not pid or pid == "core_sfw":
+        if pack_id == "core_sfw":
             raise ValueError("内置核心积木包不可删除（可点击禁用开关停用）")
-        target = self.packs_dir / f"{pid}.json"
-        if not target.is_file():
-            raise ValueError(f"未找到可删除的积木包文件: {pid}")
         with self._lock:
+            target, resolved = self._pack_paths(pack_id)
+            if not resolved.is_file():
+                raise ValueError(f"未找到可删除的积木包文件: {pack_id}")
             target.unlink()
             st = self._read_state_unlocked()
-            dis = [x for x in st["disabled_packs"] if x != pid]
+            dis = [x for x in st["disabled_packs"] if x != pack_id]
             self._write_state_unlocked(dis)
             self._cache = None
-        return {"ok": True, "pack_id": pid, "catalog": self.get_public_payload(refresh=True)}
+        return {"ok": True, "pack_id": pack_id, "catalog": self.get_public_payload(refresh=True)}
 
     def export_pack(self, pack_id: str) -> tuple[str, dict[str, Any]]:
-        pid = (pack_id or "").strip()
-        if pid == "core_sfw":
+        if pack_id == "core_sfw":
             src = get_default_blocks_path()
             if not src.is_file():
                 raise FileNotFoundError("未找到内置积木包")
             return "core_sfw.json", json.loads(src.read_text(encoding="utf-8-sig"))
-        target = self.packs_dir / f"{pid}.json"
-        if not target.is_file():
-            raise FileNotFoundError(f"积木包不存在: {pid}")
-        return f"{pid}.json", json.loads(target.read_text(encoding="utf-8-sig"))
+        target, resolved = self._pack_paths(pack_id)
+        if not resolved.is_file():
+            raise FileNotFoundError(f"积木包不存在: {pack_id}")
+        return target.name, json.loads(resolved.read_text(encoding="utf-8-sig"))
 
     def upsert_custom_block(self, payload: dict[str, Any]) -> dict[str, Any]:
         bid = str(payload.get("id") or "").strip()

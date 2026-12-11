@@ -1,4 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
+import sys
+from importlib.metadata import PackageNotFoundError, files
 from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve().parent
@@ -11,7 +13,24 @@ datas = [
     (str(ROOT / "studio" / "default_presets.json"), "studio"),
     (str(ROOT / "studio" / "default_blocks.json"), "studio"),
     (str(ROOT / "LICENSE"), "."),
+    (str(ROOT / "THIRD_PARTY_LICENSES.md"), "."),
 ]
+
+for package, filenames in (
+    ("pystray", {"COPYING", "COPYING.LGPL"}),
+    ("Pillow", {"LICENSE", "LICENSE.txt"}),
+):
+    try:
+        package_files = files(package) or ()
+    except PackageNotFoundError:
+        continue
+    for entry in package_files:
+        if entry.name in filenames and entry.locate().is_file():
+            datas.append((str(entry.locate()), f"licenses/{package}"))
+
+python_license = Path(sys.base_prefix) / "LICENSE.txt"
+if python_license.is_file():
+    datas.append((str(python_license), "licenses/Python"))
 
 hiddenimports = [
     "pystray._win32",

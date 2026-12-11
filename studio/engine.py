@@ -360,27 +360,34 @@ def plan_jobs(
         slots: list[dict[str, Any]] = []
         char_lora = str(ch.get("lora") or "").strip()
         char_str = float(ch.get("str") or 0.0)
-        if char_lora and char_str > 0:
+        if char_lora and abs(char_str) > 1e-6:
             slots.append({"name": char_lora, "str": round(char_str, 3), "role": "char"})
 
         if not sfw_only or bool(th.get("sfw", False)):
             act_lora = str(th.get("action_lora") or "").strip()
-            act_str = float(th.get("action_str") or 0.6)
             if act_lora:
+                act_weight = th.get("action_str")
+                act_str = 0.6 if act_weight in (None, "") else float(act_weight)
                 eff_act_str = lora_str_override if lora_str_override >= 0 else act_str
-                if eff_act_str > 0:
+                if abs(eff_act_str) > 1e-6:
                     slots.append({"name": act_lora, "str": round(eff_act_str, 3), "role": "action"})
 
             ext_lora = str(th.get("extra_lora") or "").strip()
-            ext_str = float(th.get("extra_str") or 0.6)
-            if ext_lora and ext_str > 0 and len(slots) < 3:
-                slots.append({"name": ext_lora, "str": round(ext_str, 3), "role": "extra"})
+            if ext_lora and len(slots) < 3:
+                ext_weight = th.get("extra_str")
+                ext_str = 0.6 if ext_weight in (None, "") else float(ext_weight)
+                if abs(ext_str) > 1e-6:
+                    slots.append({"name": ext_lora, "str": round(ext_str, 3), "role": "extra"})
 
-        total_str = sum(float(s["str"]) for s in slots)
-        if total_str > LORA_TOTAL_CAP and total_str > 0:
+        total_str = sum(abs(s["str"]) for s in slots)
+        if total_str > LORA_TOTAL_CAP:
             scale = LORA_TOTAL_CAP / total_str
             for s in slots:
-                s["str"] = round(float(s["str"]) * scale, 3)
+                s["str"] = round(s["str"] * scale, 3)
+            excess = round(sum(abs(s["str"]) for s in slots) - LORA_TOTAL_CAP, 3)
+            if excess > 0:
+                largest = max(slots, key=lambda s: abs(s["str"]))
+                largest["str"] = math.copysign(round(abs(largest["str"]) - excess, 3), largest["str"])
             cap_scaled += 1
 
         job_seed = (base_seed + idx) if base_seed >= 0 else -1
@@ -772,34 +779,39 @@ class BatchEngine:
         log("info", f"输出目录: {batch_dir}")
 
         total = len(jobs)
-        if dry_run:
-            for job in jobs:
-                slots_txt = ", ".join(f"{s['name']}@{s['str']}" for s in job["slots"]) or "无LoRA(纯底模)"
-                log("ok", f"DRY {job['index']}/{total} {job['prefix']} [{job['theme']}] LoRA={slots_txt}")
-                if on_progress:
-                    on_progress(job["index"], total)
-            log("ok", f"=== 干跑结束：共 {total} 条配方（未占用 GPU） ===")
-            return {"batch_dir": str(batch_dir), "done": total, "total": total, "dry_jobs": jobs}
-
         done = 0
         failed = 0
         for job in jobs:
             if stop_event.is_set():
                 log("warn", "已收到中断信号，停止后续作业。")
                 break
-            if stop_at is not None and time.time() >= stop_at:
+            if not dry_run and stop_at is not None and time.time() >= stop_at:
                 log("ok", f"=== 到点自动停机：已完成 {done}/{total} 张 ===")
                 break
 
             t0 = time.time()
-            ref_img_path = str(job.get("refine_image") or "").strip()
-            if ref_img_path and Path(ref_img_path).is_file():
-                job["refine_image_name"] = self._upload_image(Path(ref_img_path))
-            wf, used_seed = build_workflow(job, checkpoint=checkpoint, vae_name=vae_name)
-            job["seed"] = used_seed
             try:
+                ref_img_path = str(job.get("refine_image") or "").strip()
+                src = Path(ref_img_path) if ref_img_path else None
+                if src is not None and not src.is_file():
+                    raise FileNotFoundError(f"精修源图文件不存在: {src}")
+                if dry_run:
+                    slots_txt = ", ".join(f"{s['name']}@{s['str']}" for s in job["slots"]) or "无LoRA(纯底模)"
+                    log("ok", f"DRY {job['index']}/{total} {job['prefix']} [{job['theme']}] LoRA={slots_txt}")
+                    done += 1
+                    if on_progress:
+                        on_progress(done, total)
+                    continue
+                if src is not None:
+                    job["refine_image_name"] = self._upload_image(src)
+                wf, used_seed = build_workflow(job, checkpoint=checkpoint, vae_name=vae_name)
+                job["seed"] = used_seed
+                if stop_event.is_set():
+                    raise InterruptedError("任务已手动中断")
                 pid = self._submit(wf)
                 outs = self._wait_outputs(pid, stop_event=stop_event)
+                if not outs:
+                    raise RuntimeError("ComfyUI 未返回输出图像")
                 saved_name = ""
                 for oi, (fname, sub, kind) in enumerate(outs):
                     ext = Path(fname).suffix or ".png"
@@ -821,9 +833,12 @@ class BatchEngine:
                 failed += 1
                 log("error", f"第 {job['index']}/{total} 张生成失败: {exc}")
                 if failed >= 5:
-                    raise RuntimeError(f"连续失败 {failed} 次，已自动中止批次") from exc
+                    log("error", f"累计失败 {failed} 次，已自动中止批次")
+                    break
 
-        # Persist updated seeds
-        jobs_path.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
-        log("ok", f"=== 结束：共完成 {done}/{total} 张（失败 {failed} 张） ===")
-        return {"batch_dir": str(batch_dir), "done": done, "total": total, "dry_jobs": jobs}
+        if dry_run:
+            log("ok", f"=== 干跑结束：共 {done} 条配方（未占用 GPU） ===")
+        else:
+            jobs_path.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
+            log("ok", f"=== 结束：共完成 {done}/{total} 张（失败 {failed} 张） ===")
+        return {"batch_dir": str(batch_dir), "done": done, "total": total, "failed": failed, "dry_jobs": jobs}

@@ -1,42 +1,28 @@
-"""Run the Colab CLI through the local HTTP proxy while keeping the runtime's
-localhost port-forward (127.0.0.1:<port>) on a direct connection.
+"""Run the Colab CLI with a local HTTP proxy and a client-side timeout.
 
-Why this exists
----------------
-`colab_noproxy.py` strips every proxy variable and pins NO_PROXY=*, i.e. it
-forces a *direct* connection to colab.research.google.com. That worked on the
-previous network. On the current network the direct route to Google is blocked
-(TCP 443 to colab.research.google.com times out), while the local proxy at
-127.0.0.1:7890 reaches it fine (HTTP 200 / generate_204 OK).
+DSH_LOCAL_PROXY overrides the default proxy URL (http://127.0.0.1:7890).
+Traffic to the runtime's loopback port forward goes directly. Use --direct
+before the Colab subcommand to bypass proxies for every host.
 
-The original NO_PROXY=* rule exists to stop the proxy from swallowing the
-runtime's local port forward, which is what actually broke exec previously.
-This launcher preserves that: localhost/127.0.0.1 stay in NO_PROXY, and only
-external hosts go through the proxy.
-
-Environment duplicates (HTTP_PROXY / http_proxy as separate Win32 entries) are
-still cleared via os.environ, so CPython's upper-casing collision cannot undo
-the settings.
+    python cloud/colab_via_proxy.py --direct ssh -s my-colab-session
 """
 import os
+import shutil
 import subprocess
 import sys
 
-import shutil; COLAB = shutil.which("colab") or "colab"
-PROXY = os.environ.get("DSH_LOCAL_PROXY", "http://127.0.0.1:7890")
 
-for key in list(os.environ):
-    low = key.lower()
-    if low.endswith("_proxy") or low == "node_use_env_proxy":
-        os.environ.pop(key, None)
-
-# External traffic -> proxy. Local runtime link -> direct.
-os.environ["HTTP_PROXY"] = PROXY
-os.environ["HTTPS_PROXY"] = PROXY
-os.environ["http_proxy"] = PROXY
-os.environ["https_proxy"] = PROXY
-os.environ["NO_PROXY"] = "127.0.0.1,localhost,::1"
-os.environ["no_proxy"] = "127.0.0.1,localhost,::1"
+def _colab_environment(direct):
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.lower().endswith("_proxy") and key.lower() != "node_use_env_proxy"
+    }
+    bypass = "*" if direct else "127.0.0.1,localhost,::1"
+    env.update(NO_PROXY=bypass, no_proxy=bypass)
+    if not direct:
+        proxy = os.environ.get("DSH_LOCAL_PROXY", "http://127.0.0.1:7890")
+        env.update(HTTP_PROXY=proxy, HTTPS_PROXY=proxy, http_proxy=proxy, https_proxy=proxy)
+    return env
 
 
 def _compute_hard_timeout(argv):
@@ -70,14 +56,17 @@ def _compute_hard_timeout(argv):
 
 
 args = sys.argv[1:]
+direct = bool(args and args[0] == "--direct")
+if direct:
+    args.pop(0)
 hard_timeout = _compute_hard_timeout(args)
-proc = subprocess.Popen([COLAB] + args)
+colab = shutil.which("colab") or "colab"
+proc = subprocess.Popen([colab, *args], env=_colab_environment(direct))
 try:
     sys.exit(proc.wait(timeout=hard_timeout))
 except subprocess.TimeoutExpired:
     print(
-        f"\n[colab_via_proxy] HARD TIMEOUT after {hard_timeout}s - killing hung colab.exe "
-        "(likely dead proxy socket or queued remote exec).",
+        f"\n[colab_via_proxy] HARD TIMEOUT after {hard_timeout}s - terminating the Colab CLI.",
         file=sys.stderr,
         flush=True,
     )
