@@ -514,6 +514,54 @@ def build_workflow(
         "inputs": {"text": str(job.get("negative") or ""), "clip": clip_ref},
     }
 
+    pos_ref: list[Any] = ["6", 0]
+    neg_ref: list[Any] = ["7", 0]
+    cn_image_name = str(job.get("cn_image_name") or "").strip()
+    if cn_image_name and (not refine_image_name):
+        cn_model = str(job.get("cn_model") or "controlnet-union-sdxl-promax.safetensors").strip()
+        cn_type = str(job.get("cn_type") or "hed/pidi/scribble/ted").strip()
+        cn_strength = float(job.get("cn_strength", 0.7) or 0.7)
+        cn_end = float(job.get("cn_end", 1.0) or 1.0)
+        wf["40"] = {
+            "class_type": "ControlNetLoader",
+            "inputs": {"control_net_name": cn_model},
+        }
+        wf["41"] = {
+            "class_type": "LoadImage",
+            "inputs": {"image": cn_image_name},
+        }
+        wf["42"] = {
+            "class_type": "ImageScale",
+            "inputs": {
+                "image": ["41", 0],
+                "upscale_method": "lanczos",
+                "width": width,
+                "height": height,
+                "crop": "disabled",
+            },
+        }
+        wf["43"] = {
+            "class_type": "SetUnionControlNetType",
+            "inputs": {
+                "control_net": ["40", 0],
+                "type": cn_type,
+            },
+        }
+        wf["44"] = {
+            "class_type": "ControlNetApplyAdvanced",
+            "inputs": {
+                "positive": ["6", 0],
+                "negative": ["7", 0],
+                "control_net": ["43", 0],
+                "image": ["42", 0],
+                "strength": cn_strength,
+                "start_percent": 0.0,
+                "end_percent": cn_end,
+            },
+        }
+        pos_ref = ["44", 0]
+        neg_ref = ["44", 1]
+
     if refine_image_name:
         up_w = int(round(width * hires_scale / 8.0) * 8)
         up_h = int(round(height * hires_scale / 8.0) * 8)
@@ -565,8 +613,8 @@ def build_workflow(
                 "scheduler": scheduler,
                 "denoise": 1.0,
                 "model": model_ref,
-                "positive": ["6", 0],
-                "negative": ["7", 0],
+                "positive": pos_ref,
+                "negative": neg_ref,
                 "latent_image": ["5", 0],
             },
         }
@@ -607,8 +655,8 @@ def build_workflow(
                     "scheduler": scheduler,
                     "denoise": hires_denoise,
                     "model": model_ref,
-                    "positive": ["6", 0],
-                    "negative": ["7", 0],
+                    "positive": pos_ref,
+                    "negative": neg_ref,
                     "latent_image": ["33", 0],
                 },
             }
@@ -778,6 +826,26 @@ class BatchEngine:
         log("info", f"作业表: {jobs_path}")
         log("info", f"输出目录: {batch_dir}")
 
+        cn_ref_raw = str(args_obj.get("ref") or "").strip()
+        cn_type = str(args_obj.get("cn_type") or "hed/pidi/scribble/ted").strip()
+        cn_strength = float(args_obj.get("cn_strength", 0.7) or 0.7)
+        cn_end = float(args_obj.get("cn_end", 1.0) or 1.0)
+        cn_prep = str(args_obj.get("cn_prep") or "auto").strip().lower()
+        cn_uploaded_name = ""
+        if cn_ref_raw and mode_low != "refine":
+            cn_src = Path(cn_ref_raw)
+            if not cn_src.is_file():
+                raise FileNotFoundError(f"ControlNet 参考图不存在: {cn_src}")
+            if not dry_run:
+                from .cn_prep import preprocess_ref
+
+                tw = int(jobs[0].get("width", 832)) if jobs else 832
+                th = int(jobs[0].get("height", 1216)) if jobs else 1216
+                cn_dst = work_dir / ("cn_ref" + (cn_src.suffix if cn_prep == "raw" else ".png"))
+                action = preprocess_ref(cn_src, cn_dst, mode=cn_prep, cn_type=cn_type, width=tw, height=th)
+                log("info", f"ControlNet 预处理: mode={cn_prep} type={cn_type} action={action}")
+                cn_uploaded_name = self._upload_image(cn_dst)
+
         total = len(jobs)
         done = 0
         failed = 0
@@ -797,13 +865,19 @@ class BatchEngine:
                     raise FileNotFoundError(f"精修源图文件不存在: {src}")
                 if dry_run:
                     slots_txt = ", ".join(f"{s['name']}@{s['str']}" for s in job["slots"]) or "无LoRA(纯底模)"
-                    log("ok", f"DRY {job['index']}/{total} {job['prefix']} [{job['theme']}] LoRA={slots_txt}")
+                    cn_tag = f" CN={cn_type}@{cn_strength:g}({cn_prep})" if cn_ref_raw and mode_low != "refine" else ""
+                    log("ok", f"DRY {job['index']}/{total} {job['prefix']} [{job['theme']}] LoRA={slots_txt}{cn_tag}")
                     done += 1
                     if on_progress:
                         on_progress(done, total)
                     continue
                 if src is not None:
                     job["refine_image_name"] = self._upload_image(src)
+                if cn_uploaded_name and src is None:
+                    job["cn_image_name"] = cn_uploaded_name
+                    job["cn_type"] = cn_type
+                    job["cn_strength"] = cn_strength
+                    job["cn_end"] = cn_end
                 wf, used_seed = build_workflow(job, checkpoint=checkpoint, vae_name=vae_name)
                 job["seed"] = used_seed
                 if stop_event.is_set():

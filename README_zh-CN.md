@@ -17,7 +17,7 @@
 
 ## 快速安装（Windows 安装包 — 推荐）
 
-1. 前往 [**GitHub Releases**](https://github.com/Ghost1827/comfyui-batch-studio/releases/latest) 下载最新 **`ComfyUI-Batch-Studio-Setup-v1.5.0.exe`**（默认免管理员权限安装，无需预装 Python）。
+1. 前往 [**GitHub Releases**](https://github.com/Ghost1827/comfyui-batch-studio/releases/latest) 下载最新 **`ComfyUI-Batch-Studio-Setup-v1.6.0.exe`**（默认免管理员权限安装，无需预装 Python）。
 2. 启动 **ComfyUI Batch Studio**——程序将以无黑框方式常驻 **Windows 系统托盘**，并自动打开暗黑暗房风 Web 控制台 `http://127.0.0.1:8192/`。
 3. 跟随 **30 秒首次配置向导** 完成初始化：
    - 核对本机 ComfyUI 地址（默认 `http://127.0.0.1:8188`），点击 **「一键探测模型」** 自动读取本机已安装的底模、VAE 与 LoRA；
@@ -30,6 +30,10 @@
 
 ## 核心特性
 
+- **智能 ControlNet 线稿预处理与多槽 LoRA 融合（`v1.6.0`，`studio/cn_prep.py` + `studio/engine.py`）**
+  - 直接往控制台拖入透明底（RGBA）精描线稿、超高分辨率细线稿或非 2:3 比例参考图时，默认 **`智能预处理 (auto)`** 自动完成透明铺白、高分辨率细线保线、等比补边防拉伸变形，并在 `canny/lineart` 精细模式下自动反色为 Union 模型偏好的黑底白线（同时提供 `lineart` / `scribble` / `pad` / `raw` 手动档位）。
+  - ControlNet Union 节点（40–44）动态挂载在 **0 / 1 / 2 / 3 槽 LoRA** 工作流之上，挂参考图时不再丢弃动作、画风或双极滑块 LoRA。
+  - **远程图库零闪烁实时刷新（`/gallery`）**：接入 `/api/stream` SSE 推送 + `<1 ms` 轻量目录签名轮询（`/api/gallery/live_sig`），每生成一张新图自动静默补入列表，同时在灯箱浏览时自动锚定当前图片不跳页。
 - **防冲突提示词积木工坊与积木包生态（`v1.5.0`，`studio/blocks.py`）**
   - **8 槽位可视化点选拼装**：单选互斥槽（景别构图 / 主姿态 / 服装风格 / 场景环境 / 画风质感）+ 限额多选槽（光影氛围 ≤2 / 表情神态 ≤2 / 道具细节 ≤3），内置 **72 块精选 SFW 积木**，并附自由补充框与实时提示词预览。
   - **积木可选绑定 LoRA 与双极滑块实时调权（`⚡` 徽标与护栏）**：单块积木支持可选 `lora` / `lora_str`（100% 向后兼容旧积木包）；角色 LoRA 始终保底占第 1 槽、总槽位硬上限 **3 槽**（`🎲 每张随机` 自动避开超槽积木）、总权重按绝对值超 `2.2` 时优先保角色权重并按比例衰减积木 LoRA（保留双极滑块正负号）；选中带 LoRA 积木后自动弹出**实时权重拉杆**（常规 `0.0~1.5`，文件名含 `slider` 自动识别为 `-2.0~+2.0` 双极滑块并带 `↺` 一键还原），实时预览展示完整槽位与缺件告警、「存为自定义主题」一并保留微调后的权重。

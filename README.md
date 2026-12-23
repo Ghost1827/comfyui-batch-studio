@@ -17,7 +17,7 @@ A lightweight, modular **local + Google Colab hybrid batch image-generation stud
 
 ## Install (Windows One-Click Installer — Recommended)
 
-1. Download **`ComfyUI-Batch-Studio-Setup-v1.5.0.exe`** from [**GitHub Releases**](https://github.com/Ghost1827/comfyui-batch-studio/releases/latest) (no Python installation or admin privileges required by default).
+1. Download **`ComfyUI-Batch-Studio-Setup-v1.6.0.exe`** from [**GitHub Releases**](https://github.com/Ghost1827/comfyui-batch-studio/releases/latest) (no Python installation or admin privileges required by default).
 2. Launch **ComfyUI Batch Studio** — it runs silently in the **Windows System Tray** and opens the darkroom Web Console at `http://127.0.0.1:8192/`.
 3. Complete the **30-second First-Run Setup Wizard**:
    - Point to your running ComfyUI URL (default `http://127.0.0.1:8188`) and click **Probe Models** to auto-detect your installed Checkpoints, VAEs, and LoRAs;
@@ -30,6 +30,10 @@ A lightweight, modular **local + Google Colab hybrid batch image-generation stud
 
 ## Key Features
 
+- **Smart ControlNet Lineart Preprocessor & Multi-LoRA Support (`v1.6.0`, `studio/cn_prep.py` + `studio/engine.py`)**
+  - Drop transparent RGBA sketches, ultra-high-res thin lineart, or arbitrary aspect-ratio references straight into the Web Console — **`auto` preprocessing** flattens transparency cleanly, preserves thin strokes before downscaling, proportionally pads to canvas without stretching, and automatically inverts white-bg lineart into crisp black-bg white-line for `canny/lineart/anime_lineart/mlsd` (with manual `lineart` / `scribble` / `pad` / `raw` overrides).
+  - ControlNet Union nodes (`40–44`) are dynamically injected on top of **0 / 1 / 2 / 3-LoRA** workflows (no longer dropping action/style/slider LoRA slots).
+  - **Zero-Flicker Live Gallery Auto-Refresh (`/gallery`)**: subscribes to `/api/stream` SSE events plus a lightweight `<1 ms` directory signature probe (`/api/gallery/live_sig`) so new images appear automatically as they finish while keeping the currently open lightbox image anchored.
 - **Anti-Conflict Prompt Block Builder & Pack Ecosystem (`v1.5.0`, `studio/blocks.py`)**
   - Click-to-assemble **8 structured slots** (mutually-exclusive single-select: Framing, Pose, Outfit, Scene, Art Style; capped multi-select: Lighting ≤2, Expression ≤2, Props ≤3) with **72 curated SFW starter blocks**.
   - **Optional LoRA Binding & Live Bipolar Slider Tuning (`⚡` Badge & Guardrails)**: any block can bind an optional `lora` + `lora_str` (100% backward-compatible). Character LoRA always reserves Slot 1, total LoRAs are hard-capped at **3 slots** (including `🎲 Random` rolling), total weight `> 2.2` (evaluated by `abs()` so bipolar `-2.0 ~ +2.0` slider LoRAs keep their sign) automatically scales block LoRAs while prioritizing character weight; selected LoRA blocks expose **live weight sliders** (`0.0~1.5` standard / `-2.0~+2.0` auto-detected `slider` LoRAs with `↺` reset), live preview shows every slot + missing-file warnings, and **Save as Custom Theme** preserves your tuned weights.

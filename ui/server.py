@@ -623,6 +623,30 @@ class JobRunner:
         if lora_str != -1 and (lora_str < 0 or lora_str > 2.0):
             raise ValueError("动作 LoRA 权重必须在 -1（默认）或 0.0 ~ 2.0 之间")
 
+        ref_path = ""
+        cn_type = str(payload.get("cn_type") or "hed/pidi/scribble/ted").strip()
+        cn_strength = float(payload.get("cn_strength", 0.7) or 0.7)
+        cn_end = float(payload.get("cn_end", 1.0) or 1.0)
+        cn_prep = str(payload.get("cn_prep") or "auto").strip().lower()
+        if cn_prep not in ("auto", "lineart", "scribble", "pad", "raw"):
+            raise ValueError(f"不支持的 ControlNet 预处理模式: {cn_prep}")
+
+        ref_spec = payload.get("ref")
+        if isinstance(ref_spec, dict) and ref_spec.get("name"):
+            src = str(ref_spec.get("src") or "uploads")
+            fname = Path(str(ref_spec["name"])).name
+            base_dir = self.refs_root if src == "refs" else self.upload_root
+            cand = (base_dir / fname).resolve()
+            if not _is_within_root(cand, base_dir) or not cand.is_file():
+                raise ValueError(f"ControlNet 参考图不存在: {fname}")
+            ref_path = str(cand)
+            if cn_type not in VALID_CN_TYPES:
+                raise ValueError(f"不支持的 ControlNet 类型: {cn_type}")
+            if not (0.1 <= cn_strength <= 1.5):
+                raise ValueError("CnStrength 必须在 0.1 ~ 1.5 之间")
+            if not (0.05 <= cn_end <= 1.0):
+                raise ValueError("CnEnd 必须在 0.05 ~ 1.0 之间")
+
         args_obj = {
             "chars": chars,
             "theme_mode": theme_mode,
@@ -638,6 +662,11 @@ class JobRunner:
             "body": body,
             "drop": drops,
             "sfw": sfw,
+            "ref": ref_path,
+            "cn_type": cn_type,
+            "cn_strength": cn_strength,
+            "cn_end": cn_end,
+            "cn_prep": cn_prep,
             "cfg": cfg_val,
             "hires_denoise": hires_denoise,
             "lora_str": lora_str,
@@ -669,6 +698,10 @@ class JobRunner:
             summary_parts.append(f"--stop-time {stop_time}")
         if cfg_val > 0:
             summary_parts.append(f"--cfg {cfg_val:g}")
+        if ref_path:
+            summary_parts.append(f"--ref \"{Path(ref_path).name}\" --cn-type \"{cn_type}\" --cn-str {cn_strength:g} --cn-end {cn_end:g}")
+            if cn_prep != "auto":
+                summary_parts.append(f"--cn-prep {cn_prep}")
 
         run_meta = {
             "stop_mode": stop_mode,
@@ -1524,6 +1557,66 @@ class GalleryManager:
             "items": out,
         }
 
+    def get_live_signature(self, root_key: str) -> dict[str, Any]:
+        """Fast <1ms signature for detecting new/updated images without full os.walk."""
+        base = self._root_path(root_key)
+        if not base.is_dir():
+            return {"root": root_key, "sig": "missing"}
+        try:
+            root_mtime_ns = base.stat().st_mtime_ns
+        except OSError:
+            root_mtime_ns = 0
+
+        dirs: list[tuple[int, str, Path]] = []
+        root_img_count = 0
+        root_img_mtime = 0
+        try:
+            with os.scandir(base) as it:
+                for entry in it:
+                    name = entry.name
+                    low = name.lower()
+                    if low in GALLERY_SKIP_DIRS or name.startswith("."):
+                        continue
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        dirs.append((st.st_mtime_ns, name, Path(entry.path)))
+                    elif entry.is_file(follow_symlinks=False):
+                        if os.path.splitext(name)[1].lower() in IMAGE_EXTS:
+                            root_img_count += 1
+                            if st.st_mtime_ns > root_img_mtime:
+                                root_img_mtime = st.st_mtime_ns
+        except OSError:
+            return {"root": root_key, "sig": f"err:{root_mtime_ns}"}
+
+        dirs.sort(key=lambda x: x[0], reverse=True)
+        top_parts: list[str] = []
+        for dmtime, dname, dpath in dirs[:5]:
+            cnt = 0
+            max_f_mtime = 0
+            try:
+                with os.scandir(dpath) as sub:
+                    for fe in sub:
+                        if not fe.is_file(follow_symlinks=False):
+                            continue
+                        if os.path.splitext(fe.name)[1].lower() not in IMAGE_EXTS:
+                            continue
+                        cnt += 1
+                        try:
+                            fm = fe.stat(follow_symlinks=False).st_mtime_ns
+                            if fm > max_f_mtime:
+                                max_f_mtime = fm
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+            top_parts.append(f"{dname}:{dmtime}:{cnt}:{max_f_mtime}")
+
+        sig = f"{len(dirs)}|{root_mtime_ns}|{root_img_count}:{root_img_mtime}|" + ";".join(top_parts)
+        return {"root": root_key, "sig": sig}
+
     def set_mark(self, root_key: str, rel_path: str, clear: bool = False) -> dict[str, Any]:
         leaf = self._root_path(root_key).name
         if clear or not rel_path:
@@ -1969,6 +2062,11 @@ def make_handler(
                     root_key = qs.get("root", ["out"])[0]
                     refresh = qs.get("refresh", ["0"])[0] == "1"
                     self._send_json(200, gallery.get_folders(root_key, force=refresh))
+                    return
+
+                if path == "/api/gallery/live_sig":
+                    root_key = qs.get("root", ["out"])[0]
+                    self._send_json(200, gallery.get_live_signature(root_key))
                     return
 
                 if path == "/api/gallery/items":

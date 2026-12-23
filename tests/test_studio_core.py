@@ -947,6 +947,61 @@ class TestStudioCore(unittest.TestCase):
             upload.assert_not_called()
             submit.assert_not_called()
 
+    def test_cn_prep_rgba_lineart_and_multi_lora_workflow(self) -> None:
+        from PIL import Image, ImageDraw
+        from studio.cn_prep import preprocess_ref
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "rgba_sketch.png"
+            # Transparent RGBA canvas with thin black lines (non-2:3 aspect ratio)
+            im = Image.new("RGBA", (1200, 1200), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(im)
+            draw.rectangle([200, 150, 1000, 1050], outline=(0, 0, 0, 255), width=4)
+            im.save(src)
+
+            dst_lineart = root / "out_lineart.png"
+            tag_l = preprocess_ref(src, dst_lineart, mode="auto", cn_type="canny/lineart/anime_lineart/mlsd", width=832, height=1216)
+            self.assertEqual(tag_l, "white_lineart->crisp_blackbg")
+            with Image.open(dst_lineart) as out_l:
+                self.assertEqual(out_l.size, (832, 1216))
+                # Corner background should be black (0) after inversion
+                self.assertEqual(out_l.convert("L").getpixel((5, 5)), 0)
+
+            dst_scribble = root / "out_scribble.png"
+            tag_s = preprocess_ref(src, dst_scribble, mode="auto", cn_type="hed/pidi/scribble/ted", width=832, height=1216)
+            self.assertEqual(tag_s, "white_lineart->crisp_whitebg")
+            with Image.open(dst_scribble) as out_s:
+                self.assertEqual(out_s.size, (832, 1216))
+                self.assertEqual(out_s.convert("L").getpixel((5, 5)), 255)
+
+        # Multi-LoRA (3 slots) + ControlNet Union workflow wiring
+        wf, _ = build_workflow(
+            {
+                "prompt": "1girl, solo",
+                "negative": "lowres",
+                "width": 832,
+                "height": 1216,
+                "slots": [
+                    {"name": "char.safetensors", "str": 0.85},
+                    {"name": "action.safetensors", "str": 0.6},
+                    {"name": "style.safetensors", "str": 0.5},
+                ],
+                "cn_image_name": "studio_ref.png",
+                "cn_type": "canny/lineart/anime_lineart/mlsd",
+                "cn_strength": 0.85,
+                "cn_end": 0.8,
+            },
+            checkpoint="base.safetensors",
+        )
+        for nid in ("20", "22", "24", "40", "41", "42", "43", "44"):
+            self.assertIn(nid, wf)
+        self.assertEqual(wf["3"]["inputs"]["positive"], ["44", 0])
+        self.assertEqual(wf["31"]["inputs"]["positive"], ["44", 0])
+        self.assertEqual(wf["43"]["inputs"]["type"], "canny/lineart/anime_lineart/mlsd")
+        self.assertAlmostEqual(wf["44"]["inputs"]["strength"], 0.85)
+        self.assertAlmostEqual(wf["44"]["inputs"]["end_percent"], 0.8)
+
 
 if __name__ == "__main__":
     unittest.main()

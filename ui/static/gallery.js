@@ -17,6 +17,9 @@
     pendingHighlightRel: '',
     items: [],
     lbIndex: -1,
+    liveSig: '',
+    liveTimer: null,
+    liveRefreshing: false,
   };
 
   let facetsReqSeq = 0;
@@ -95,7 +98,16 @@
     else state.theme = '';
   }
 
-  async function loadItems(force = false) {
+  async function loadItems(force = false, opts = {}) {
+    const silent = Boolean(opts.silent);
+    const prevRels = state.items.map((x) => x.rel).join('\n');
+    const prevTotal = state.total;
+    const prevFavTotal = state.favTotal;
+    const lbOpen = !$('gLightbox').hidden;
+    const openRel = (lbOpen && state.lbIndex >= 0 && state.items[state.lbIndex])
+      ? state.items[state.lbIndex].rel
+      : '';
+
     const reqSeq = ++itemsReqSeq;
     const qs = new URLSearchParams({
       root: state.root,
@@ -110,22 +122,38 @@
       refresh: force ? '1' : '0',
     });
     const grid = $('galleryGrid');
-    grid.innerHTML = '<div class="g-empty">正在加载缩略图...</div>';
+    if (!silent) {
+      grid.innerHTML = '<div class="g-empty">正在加载缩略图...</div>';
+    }
 
     try {
       const data = await api(`/api/gallery/items?${qs}`);
       if (reqSeq !== itemsReqSeq) return;
-      state.items = data.items || [];
-      state.items.forEach((item) => { item.is_marked = Boolean(item.is_mark ?? item.is_marked); });
-      state.total = data.total || 0;
+      const nextItems = data.items || [];
+      nextItems.forEach((item) => { item.is_marked = Boolean(item.is_mark ?? item.is_marked); });
+      const nextRels = nextItems.map((x) => x.rel).join('\n');
+      const nextTotal = data.total || 0;
+      const changed = !silent || nextRels !== prevRels || nextTotal !== prevTotal || state.favTotal !== prevFavTotal;
+
+      state.items = nextItems;
+      state.total = nextTotal;
       state.page = data.page || 1;
       state.pages = data.pages || 1;
       if (typeof data.has_mark === 'boolean') state.hasMark = data.has_mark;
       updateJumpMarkBtn();
-      renderGrid();
+
+      if (openRel) {
+        const anchored = state.items.findIndex((x) => x.rel === openRel);
+        if (anchored >= 0) state.lbIndex = anchored;
+      }
+      if (changed) {
+        renderGrid();
+      }
     } catch (err) {
       if (reqSeq !== itemsReqSeq) return;
-      grid.innerHTML = `<div class="g-empty">加载失败：${escHtml(err.message)}</div>`;
+      if (!silent) {
+        grid.innerHTML = `<div class="g-empty">加载失败：${escHtml(err.message)}</div>`;
+      }
     }
   }
 
@@ -714,6 +742,66 @@
     }
   }
 
+  async function refreshGalleryLive() {
+    if (state.root !== 'out' || state.liveRefreshing) return;
+    state.liveRefreshing = true;
+    try {
+      await loadFacets(true);
+      await loadItems(true, { silent: true });
+    } catch (_) {
+      // Ignore transient background refresh failures
+    } finally {
+      state.liveRefreshing = false;
+    }
+  }
+
+  function scheduleLiveRefresh(delayMs = 450) {
+    if (state.root !== 'out') return;
+    if (state.liveTimer) clearTimeout(state.liveTimer);
+    state.liveTimer = setTimeout(() => {
+      state.liveTimer = null;
+      refreshGalleryLive();
+    }, delayMs);
+  }
+
+  async function pollLiveSignature() {
+    if (state.root !== 'out' || document.visibilityState !== 'visible') return;
+    try {
+      const data = await api('/api/gallery/live_sig?root=out');
+      const sig = String(data.sig || '');
+      if (!sig) return;
+      if (state.liveSig && sig !== state.liveSig) {
+        state.liveSig = sig;
+        scheduleLiveRefresh(150);
+      } else if (!state.liveSig) {
+        state.liveSig = sig;
+      }
+    } catch (_) {
+      // Ignore transient polling failures
+    }
+  }
+
+  function connectLiveUpdates() {
+    try {
+      const es = new EventSource('/api/stream');
+      es.addEventListener('image', () => {
+        if (state.root === 'out') scheduleLiveRefresh(350);
+      });
+      es.addEventListener('done', () => {
+        if (state.root === 'out') scheduleLiveRefresh(500);
+      });
+    } catch (_) {
+      // Fallback to signature polling
+    }
+    pollLiveSignature();
+    window.setInterval(pollLiveSignature, 4000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && state.root === 'out') {
+        pollLiveSignature();
+      }
+    });
+  }
+
   async function init() {
     applyPrivacyMode(isPrivacyMode(), true);
     bindEvents();
@@ -738,6 +826,7 @@
     try {
       await loadFacets(false);
       await loadItems(false);
+      connectLiveUpdates();
     } catch (err) {
       $('galleryGrid').innerHTML = `<div class="g-empty">初始化图库失败：${escHtml(err.message)}</div>`;
     }

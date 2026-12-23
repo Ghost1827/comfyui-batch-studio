@@ -447,13 +447,24 @@
                   <label for="selectCnType">控制类型（Union 组名）</label>
                   <select id="selectCnType" class="select-input">
                     <option value="hed/pidi/scribble/ted">涂鸦 / 手绘线稿 (hed/pidi/scribble/ted)</option>
+                    <option value="canny/lineart/anime_lineart/mlsd">精细边缘 / 线稿 (canny/lineart)</option>
                     <option value="depth">深度图 / 构图锁定 (depth)</option>
                     <option value="openpose">人物骨架 (openpose)</option>
-                    <option value="canny/lineart/anime_lineart/mlsd">精细边缘 / 线稿 (canny/lineart)</option>
                     <option value="auto">自动识别 (auto)</option>
                     <option value="normal">法线贴图 (normal)</option>
                     <option value="segment">语义分割 (segment)</option>
                     <option value="tile">细节重绘 (tile)</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="selectCnPrep">参考图预处理（防变形 / 透明铺白 / 线稿反色）</label>
+                  <select id="selectCnPrep" class="select-input">
+                    <option value="auto">智能预处理（推荐：透明铺白 + 等比防变形 + 精细线稿自动反色）</option>
+                    <option value="lineart">强制精描线稿反色（黑底白线，配 canny/lineart）</option>
+                    <option value="scribble">强制白底黑线保线（配 scribble/hed）</option>
+                    <option value="pad">仅透明铺底 + 等比补边（不变色）</option>
+                    <option value="raw">原图直喂（不预处理）</option>
                   </select>
                 </div>
 

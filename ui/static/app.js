@@ -55,6 +55,7 @@
     cnType: 'hed/pidi/scribble/ted',
     cnStrength: 0.7,
     cnEnd: 1.0,
+    cnPrep: 'auto',
 
     comfyStatus: { state: 'down', label: '检测中' },
     running: false,
@@ -297,6 +298,7 @@
       cn_type: state.cnType,
       cn_strength: Number(state.cnStrength),
       cn_end: Number(state.cnEnd),
+      cn_prep: state.cnPrep || 'auto',
     };
   }
 
@@ -326,6 +328,10 @@
     if (p.cfg > 0) parts.push('--cfg', String(p.cfg));
     if (p.hires_denoise > 0) parts.push('--hires-denoise', String(p.hires_denoise));
     if (p.lora_str >= 0) parts.push('--lora-str', String(p.lora_str));
+    if (p.ref) {
+      parts.push('--ref', `"${p.ref.name}"`, '--cn-type', `"${p.cn_type}"`, '--cn-str', String(p.cn_strength), '--cn-end', String(p.cn_end));
+      if (p.cn_prep && p.cn_prep !== 'auto') parts.push('--cn-prep', p.cn_prep);
+    }
     return parts.join(' ');
   }
 
@@ -1970,6 +1976,12 @@
       state.cnType = e.target.value;
       updateCommandAndEta();
     });
+    if ($('selectCnPrep')) {
+      $('selectCnPrep').addEventListener('change', (e) => {
+        state.cnPrep = e.target.value || 'auto';
+        updateCommandAndEta();
+      });
+    }
     $('rangeCnStr').addEventListener('input', (e) => {
       state.cnStrength = Number(e.target.value);
       updateAdvancedHints();
